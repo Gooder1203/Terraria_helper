@@ -1,0 +1,16 @@
+.task
+.wails
+bin
+frontend/dist
+frontend/node_modules
+
+# IDE / 本地环境
+.idea/
+.vscode/
+*.log
+.env
+.env.*
+
+# 编译产物（项目根目录散落的 exe 与 Wails 生成的 syso）
+*.exe
+*.syso

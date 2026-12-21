@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=My Product
+Comment=A Terraria_helper application
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/terraria_helper.exe %u
+Terminal=false
+Type=Application
+Icon=terraria_helper.exe
+Categories=Utility;
+StartupWMClass=terraria_helper.exe
+
+ 

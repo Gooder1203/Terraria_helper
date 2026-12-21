@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <link rel="icon" type="image/svg+xml" href="/wails.png"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+    <link rel="stylesheet" href="/style.css"/>
+    <title>Terraria小助手~</title>
+</head>
+<body>
+<!-- 固定的全屏背景层（避免使用 background-attachment:fixed，它在 iOS WKWebView 中有问题）。
+     在移动端图片会切换为竖屏裁剪版本。 -->
+<div class="bg" aria-hidden="true"></div>
+
+<div class="chat-app" data-file-drop-target>
+    <!-- 左侧对话记录：当前对话 + 归档的历史对话（历史只读，不参与新对话检索） -->
+    <aside class="sidebar">
+        <div class="sidebar-title">对话记录</div>
+        <div class="sidebar-list" id="sidebar-list"></div>
+        <div class="sidebar-note">历史对话仅可回看，不参与当前对话的检索</div>
+    </aside>
+
+    <div class="chat-main">
+        <header class="chat-header">
+            <h1>Terraria小助手~</h1>
+            <p>查合成、看掉落、问打法与攻略</p>
+            <!-- 右上角：记忆提示（设置键左侧）+ 齿轮设置按钮（字体/记忆/关于都在设置弹窗里） -->
+            <div class="header-actions">
+                <div class="memory-chip" id="memory-chip" title="当前对话已用记忆轮数 / 上限" aria-live="polite">
+                    <span class="memory-light green" id="memory-light"></span>
+                    <span class="memory-text" id="memory-text">0/10</span>
+                </div>
+                <button id="profile-btn" class="icon-btn" title="冒险存档（首领进度与当前配装）" aria-label="冒险存档">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v17H6.5A1.5 1.5 0 0 1 5 18.5z"/>
+                        <path d="M5 17.5h14"/>
+                        <path d="M9 7.5h6M9 11h4"/>
+                    </svg>
+                </button>
+                <button id="craft-btn" class="icon-btn" title="合成树（材料规划）" aria-label="合成树">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="2" width="6" height="4" rx="1"/>
+                        <rect x="2" y="15" width="6" height="4" rx="1"/>
+                        <rect x="16" y="15" width="6" height="4" rx="1"/>
+                        <path d="M12 6v5M5 15v-2h14v2"/>
+                    </svg>
+                </button>
+                <button id="gallery-btn" class="icon-btn" title="物品图鉴（浏览全部物品）" aria-label="物品图鉴">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="3" width="7" height="7" rx="1"/>
+                        <rect x="14" y="3" width="7" height="7" rx="1"/>
+                        <rect x="3" y="14" width="7" height="7" rx="1"/>
+                        <rect x="14" y="14" width="7" height="7" rx="1"/>
+                    </svg>
+                </button>
+                <button id="settings-btn" class="icon-btn" title="设置" aria-label="设置">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="3"/>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        <!-- 消息列表：每条消息由 main.ts 动态插入 -->
+        <div class="messages" id="messages">
+            <div class="msg msg-bot">你好，我是 Terraria 小助手，有什么可以帮你？</div>
+        </div>
+
+        <!-- 输入区：新对话（加号）+ 图片（回形针）在输入框左侧 -->
+        <div class="composer">
+            <button id="new-chat-btn" class="composer-btn" title="新对话" aria-label="新对话">
+                <svg viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges">
+                    <path d="M5 1h2v4h4v2H7v4H5V7H1V5h4z" fill="currentColor"/>
+                </svg>
+            </button>
+            <button id="attach-btn" class="composer-btn" title="上传图片（也可直接粘贴/拖拽）" aria-label="上传图片">
+                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
+                     stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13 7.5l-4.8 4.8a3 3 0 01-4.2-4.2l5.3-5.3a2 2 0 012.8 2.8l-5.3 5.3a1 1 0 01-1.4-1.4l4.8-4.8"/>
+                </svg>
+            </button>
+            <input id="image-file" type="file" accept="image/*" hidden/>
+            <input id="question" class="question-input" type="text"
+                   placeholder="例如：铜短剑（可粘贴截图）" autocomplete="off"/>
+            <button id="send" class="send-btn" title="发送" aria-label="发送">
+                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
+                     stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>
+                </svg>
+            </button>
+        </div>
+        <!-- 待发送图片的预览条（选中/粘贴/拖拽后出现） -->
+        <div id="attach-preview" class="attach-preview" hidden>
+            <img id="attach-thumb" class="attach-thumb" alt="待发送图片预览" title="点击查看大图，右键可复制图片"/>
+            <span id="attach-name" class="attach-name">图片</span>
+            <button id="attach-crop" class="attach-crop-btn" title="框选放大区域（识别小字更准）">框选放大</button>
+            <button id="attach-remove" class="attach-remove" title="移除图片" aria-label="移除图片">×</button>
+        </div>
+    </div>
+</div>
+
+<!-- 框选放大模态框：在图片上拖拽框住小字区域，确认后放大送给模型 -->
+<div id="crop-overlay" class="modal-overlay" hidden>
+    <div class="crop-dialog">
+        <div class="crop-title">框选要识别的区域</div>
+        <div class="crop-hint">在图上拖拽框住小字区域（如 Boss 清单），确认后放大送给模型，识别更准</div>
+        <div class="crop-canvas-wrap"><canvas id="crop-canvas"></canvas></div>
+        <div class="crop-actions">
+            <button id="crop-reset" class="dialog-btn">重选</button>
+            <button id="crop-cancel" class="dialog-btn">取消</button>
+            <button id="crop-confirm" class="dialog-btn dialog-btn-primary">使用选区</button>
+        </div>
+    </div>
+</div>
+
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

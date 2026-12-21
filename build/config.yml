@@ -1,0 +1,87 @@
+# 本文件包含本项目的配置。
+# 修改 `info` 或 `fileAssociations` 后，运行 `wails3 task common:update:build-assets` 以更新资源文件。
+# 注意：这会覆盖你对资源文件所做的任何修改。
+version: '3'
+
+# 这些信息用于生成构建资源。
+info:
+  # 公司名称
+  # 应用名称
+  # 唯一的产品标识符
+  # 应用描述
+  # 版权文本
+  # 备注
+  # 应用版本
+  # cfBundleIconName: "appicon" # Assets.car 图标包中 macOS 图标的名称（可选）
+  #                               # 应与 .icon 文件名一致，不含扩展名
+  #                               # 若未设置且存在 Assets.car，则默认为 "appicon"
+
+# iOS 构建配置（取消注释可自定义 iOS 项目生成）
+# 注意：设置后，`ios` 下的键会覆盖 `info` 下的值。
+# ios:
+#   # 生成的 Xcode 项目中使用的 iOS bundle identifier（CFBundleIdentifier）
+#   bundleID: "com.mycompany.myproduct"
+#   # 应用图标下显示的名称（CFBundleDisplayName/CFBundleName）
+#   displayName: "My Product"
+#   # 嵌入 Info.plist 的应用版本（CFBundleShortVersionString/CFBundleVersion）
+#   version: "0.0.1"
+#   # 模板和项目设置中使用的公司/组织名称
+#   company: "My Company"
+#   # 嵌入 Info.plist 元数据的附加备注
+#   comments: "Some Product Comments"
+
+# 开发模式配置
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir:
+      - .git
+      - node_modules
+      - frontend
+      - bin
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+      - "*_test.go"
+    watched_extension:
+      - "*.go"
+      # 监视通过 //wails:include 指令引入的 JS/TS 文件变化。
+      # 上面的设置会完全排除 frontend 目录。
+    git_ignore: true
+  executes:
+    - cmd: wails3 build DEV=true
+      type: blocking
+    - cmd: wails3 task common:dev:frontend
+      type: background
+      # 标准前端任务在启动应用前，最多等待 60 秒，直到
+      # FRONTEND_DEVSERVER_URL 返回 HTTP 200。如有需要可覆盖；
+      # 自定义后台命令可通过相同的 readiness 块选择启用。
+      # readiness:
+      #   http: "http://localhost:5173/"
+      #   timeout: "60s"
+      #   interval: "200ms"
+    - cmd: wails3 task run
+      type: primary
+      exit_policy: shutdown
+
+# 文件关联
+# 更多信息见：https://v3.wails.io/noit/done/yet
+fileAssociations:
+#  - ext: wails
+#    name: Wails
+#    description: Wails 应用文件
+#    iconName: wailsFileIcon
+#    role: Editor
+#  - ext: jpg
+#    name: JPEG
+#    description: 图片文件
+#    iconName: jpegFileIcon
+#    role: Editor
+#    mimeType: image/jpeg  # （可选）
+
+# 其他数据
+other:
+  - name: My Other Data
