@@ -228,10 +228,10 @@ func TestToolsFilterByPlayMode(t *testing.T) {
 }
 
 func TestPromptPlayModeRule(t *testing.T) {
-	if s := promptPlayModeRule("vanilla"); !strings.Contains(s, "游玩版本：原版") || !strings.Contains(s, "不要混入灾厄") {
+	if s := promptPlayModeRule("vanilla"); !strings.Contains(s, "游玩版本：原版") || !strings.Contains(s, "不要混入其他版本") {
 		t.Fatalf("原版规则缺失: %s", s)
 	}
-	if s := promptPlayModeRule("calamity"); !strings.Contains(s, "游玩版本：灾厄") || !strings.Contains(s, "不要混入原版") {
+	if s := promptPlayModeRule("calamity"); !strings.Contains(s, "游玩版本：灾厄") || !strings.Contains(s, "不要混入其他版本") {
 		t.Fatalf("灾厄规则缺失: %s", s)
 	}
 }

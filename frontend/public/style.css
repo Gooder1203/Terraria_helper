@@ -2727,3 +2727,40 @@ body {
     line-height: 1.8;
     text-align: center;
 }
+
+/* ===== 设置面板：模型配置 ===== */
+.api-config-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: calc(8px * var(--scale));
+    margin: calc(10px * var(--scale)) 0;
+}
+.api-field {
+    display: flex;
+    flex-direction: column;
+    gap: calc(3px * var(--scale));
+    font-size: calc(11px * var(--scale));
+    color: #6b5847;
+}
+.api-field .picker-input {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: calc(12px * var(--scale));
+}
+.api-status {
+    font-size: calc(11px * var(--scale));
+    line-height: 1.6;
+    color: #6b5847;
+    min-height: calc(18px * var(--scale));
+    margin-bottom: calc(6px * var(--scale));
+}
+.api-save-btn {
+    width: 100%;
+    padding: calc(7px * var(--scale)) 0;
+}
+.api-save-btn + .api-save-btn {
+    margin-top: calc(6px * var(--scale));
+}
+.api-save-btn[hidden] {
+    display: none !important;
+}

@@ -13,9 +13,16 @@ import (
 // 少实现任何一个方法，这里就会编译报错————非常有用的防护
 var _ Repository = (*MySQLRepository)(nil)
 
+// SQLRepository 持有数据库连接与所有通用查询方法。
+// MySQLRepository 和 SQLiteRepository 都嵌入它，共用同一套查询 SQL（都是标准语法），
+// 只在构造函数和少数方言差异处各自实现。这样避免把 17 个查询方法抄两遍。
+type SQLRepository struct {
+	db *sql.DB
+}
+
 // MySQLRepository 用 MySQL 实现 Repository 接口
 type MySQLRepository struct {
-	db *sql.DB
+	*SQLRepository
 }
 
 // NewMySQLRepository 创建仓库并建立连接
@@ -68,7 +75,7 @@ func NewMySQLRepository(dsn string) (*MySQLRepository, error) {
 		db.Close()
 		return nil, err
 	}
-	return &MySQLRepository{db: db}, nil
+	return &MySQLRepository{SQLRepository: &SQLRepository{db: db}}, nil
 }
 
 // item 表的列清单，多个查询复用，避免重复写还容易漏
@@ -80,7 +87,7 @@ const itemColumns = "id,source,source_id,name,name_zh,type,stage,description,ima
 // expandKeyword 把关键词扩展或同义词组（原词+别名），供 LIKE 检索。
 // 双向查 synonyms；alias+canonical 和 canonical+alias 都算关联，一行数据两个方向生效。
 // 表不存在或查询失败时静默降级为只返回原词，保证搜索不因别名表缺失而中断
-func (r *MySQLRepository) expandKeyword(ctx context.Context, keyword string) []string {
+func (r *SQLRepository) expandKeyword(ctx context.Context, keyword string) []string {
 	words := []string{keyword}
 	rows, err := r.db.QueryContext(ctx, "SELECT canonical FROM synonyms WHERE alias = ? "+
 		"UNION SELECT alias FROM synonyms WHERE canonical = ?", keyword, keyword)
@@ -123,7 +130,7 @@ func scanItem(rows *sql.Rows) (*Item, error) {
 }
 
 // loadIngredients 填充一条配方的材料列表（链路1/2都要用）
-func (r *MySQLRepository) loadIngredients(ctx context.Context, recipeID int) ([]Ingredient, error) {
+func (r *SQLRepository) loadIngredients(ctx context.Context, recipeID int) ([]Ingredient, error) {
 	rows, err := r.db.QueryContext(ctx,
 		"SELECT recipe_id,item_id,count FROM recipe_ingredients WHERE recipe_id = ? ORDER BY item_id", recipeID)
 	if err != nil {
@@ -142,7 +149,7 @@ func (r *MySQLRepository) loadIngredients(ctx context.Context, recipeID int) ([]
 	return list, rows.Err()
 }
 
-func (r *MySQLRepository) FindItemByID(ctx context.Context, id int) (*Item, error) {
+func (r *SQLRepository) FindItemByID(ctx context.Context, id int) (*Item, error) {
 	row := r.db.QueryRowContext(ctx,
 		"SELECT "+itemColumns+" FROM items WHERE id = ?", id)
 	var it Item
@@ -158,7 +165,7 @@ func (r *MySQLRepository) FindItemByID(ctx context.Context, id int) (*Item, erro
 	return &it, nil
 }
 
-func (r *MySQLRepository) SearchItems(ctx context.Context, keyword string) ([]Item, error) {
+func (r *SQLRepository) SearchItems(ctx context.Context, keyword string) ([]Item, error) {
 	words := r.expandKeyword(ctx, keyword)
 	cond, args := likeOR([]string{"name", "name_zh"}, words)
 	rows, err := r.db.QueryContext(ctx,
@@ -181,7 +188,7 @@ func (r *MySQLRepository) SearchItems(ctx context.Context, keyword string) ([]It
 
 // FindItemsByExactName 按英文原名或中文名精确匹配物品，原版在前、其余按 id 升序。
 // 用于识图识别到装备/物品名称后与资料库核对，不依赖模糊搜索的排序。
-func (r *MySQLRepository) FindItemsByExactName(ctx context.Context, name string) ([]Item, error) {
+func (r *SQLRepository) FindItemsByExactName(ctx context.Context, name string) ([]Item, error) {
 	rows, err := r.db.QueryContext(ctx,
 		"SELECT "+itemColumns+" FROM items WHERE name = ? OR name_zh = ? ORDER BY (source='vanilla') DESC, id LIMIT 20", name, name)
 	if err != nil {
@@ -201,7 +208,7 @@ func (r *MySQLRepository) FindItemsByExactName(ctx context.Context, name string)
 }
 
 // ListItemsForGallery 按来源列出带图片的物品，按游戏内 id 顺序返回，供物品图鉴墙使用。
-func (r *MySQLRepository) ListItemsForGallery(ctx context.Context, source string) ([]Item, error) {
+func (r *SQLRepository) ListItemsForGallery(ctx context.Context, source string) ([]Item, error) {
 	rows, err := r.db.QueryContext(ctx,
 		"SELECT "+itemColumns+" FROM items WHERE source = ? AND COALESCE(image_url,'') <> '' ORDER BY id", source)
 	if err != nil {
@@ -222,7 +229,7 @@ func (r *MySQLRepository) ListItemsForGallery(ctx context.Context, source string
 
 // FindItemsByName 按英文原名精确查物品，原版在前、其余按 id 升序。
 // 合成树里灾厄来源的同名重复条目常常没有自己的配方，需要借同名原版物品的配方继续向下展开。
-func (r *MySQLRepository) FindItemsByName(ctx context.Context, name string) ([]Item, error) {
+func (r *SQLRepository) FindItemsByName(ctx context.Context, name string) ([]Item, error) {
 	rows, err := r.db.QueryContext(ctx,
 		"SELECT "+itemColumns+" FROM items WHERE name = ? ORDER BY (source='vanilla') DESC, id", name)
 	if err != nil {
@@ -242,7 +249,7 @@ func (r *MySQLRepository) FindItemsByName(ctx context.Context, name string) ([]I
 }
 
 // 链路1a： 产物是 itemID 的配方
-func (r *MySQLRepository) RecipesProducing(ctx context.Context, itemID int) ([]Recipe, error) {
+func (r *SQLRepository) RecipesProducing(ctx context.Context, itemID int) ([]Recipe, error) {
 	rows, err := r.db.QueryContext(ctx,
 		"SELECT id,source,result_item_id,result_count,station,version FROM recipes WHERE result_item_id = ? ORDER BY id", itemID)
 	if err != nil {
@@ -274,7 +281,7 @@ func (r *MySQLRepository) RecipesProducing(ctx context.Context, itemID int) ([]R
 }
 
 // 链路 2 ：以 itemID 为材料的配方 （两次JOIN）
-func (r *MySQLRepository) RecipesUsing(ctx context.Context, itemID int) ([]Recipe, error) {
+func (r *SQLRepository) RecipesUsing(ctx context.Context, itemID int) ([]Recipe, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT r.id,r.source,r.result_item_id,r.result_count,r.station,r.version
 					FROM recipes r 
@@ -308,17 +315,17 @@ func (r *MySQLRepository) RecipesUsing(ctx context.Context, itemID int) ([]Recip
 }
 
 // 链路 1b ：掉落 itemID 的 NPC  记录
-func (r *MySQLRepository) DropsForItem(ctx context.Context, itemID int) ([]Drop, error) {
+func (r *SQLRepository) DropsForItem(ctx context.Context, itemID int) ([]Drop, error) {
 	return r.queryDrops(ctx, "item_id", itemID)
 }
 
 // 链路 3 ：某 NPC 的掉落列表
-func (r *MySQLRepository) DropsFromNPC(ctx context.Context, npcID int) ([]Drop, error) {
+func (r *SQLRepository) DropsFromNPC(ctx context.Context, npcID int) ([]Drop, error) {
 	return r.queryDrops(ctx, "npc_id", npcID)
 }
 
 // queryDrops 两条链路公用的查询逻辑，列名由调用方指定 （内部调用，无注入风险）
-func (r *MySQLRepository) queryDrops(ctx context.Context, column string, id int) ([]Drop, error) {
+func (r *SQLRepository) queryDrops(ctx context.Context, column string, id int) ([]Drop, error) {
 	rows, err := r.db.QueryContext(ctx,
 		"SELECT id,source,npc_id,item_id,quantity_min,quantity_max,rate_text,normal,expert,master FROM drops WHERE "+column+" = ?", id)
 	if err != nil {
@@ -340,7 +347,7 @@ func (r *MySQLRepository) queryDrops(ctx context.Context, column string, id int)
 }
 
 // 补齐剩余接口
-func (r *MySQLRepository) FindNPCByID(ctx context.Context, id int) (*NPC, error) {
+func (r *SQLRepository) FindNPCByID(ctx context.Context, id int) (*NPC, error) {
 	row := r.db.QueryRowContext(ctx,
 		"SELECT id,source,source_id,name,name_zh,type,COALESCE(environment,''),COALESCE(spawn_note,''),COALESCE(stage,''),COALESCE(source_url,''),COALESCE(image_url,''),COALESCE(life,0),COALESCE(defense,0),COALESCE(damage,0),COALESCE(life_expert,0),COALESCE(life_master,0),COALESCE(defense_expert,0),COALESCE(defense_master,0),COALESCE(damage_expert,0),COALESCE(damage_master,0),"+
 			"COALESCE(life_revengeance,0),COALESCE(damage_revengeance,0),COALESCE(life_death,0),COALESCE(damage_death,0),"+
@@ -357,7 +364,7 @@ func (r *MySQLRepository) FindNPCByID(ctx context.Context, id int) (*NPC, error)
 }
 
 // SearchNPCs 按名称模糊搜索NPC （中英文名）
-func (r *MySQLRepository) SearchNPCs(ctx context.Context, keyword string) ([]NPC, error) {
+func (r *SQLRepository) SearchNPCs(ctx context.Context, keyword string) ([]NPC, error) {
 	words := r.expandKeyword(ctx, keyword)
 	cond, args := likeOR([]string{"name", "name_zh"}, words)
 	rows, err := r.db.QueryContext(ctx, "SELECT id,source,source_id,name,name_zh,type,"+
@@ -388,7 +395,7 @@ func (r *MySQLRepository) SearchNPCs(ctx context.Context, keyword string) ([]NPC
 
 // SearchText 关键词检索文档块，供 RAG 使用。
 // 轻量版：LIKE 模糊匹配标题/正文，标题命中优先；支持同义词扩展；不上向量库。
-func (r *MySQLRepository) SearchText(ctx context.Context, query string, limit int) ([]Document, error) {
+func (r *SQLRepository) SearchText(ctx context.Context, query string, limit int) ([]Document, error) {
 	if limit <= 0 {
 		limit = 6
 	}
@@ -423,6 +430,7 @@ func (r *MySQLRepository) SearchText(ctx context.Context, query string, limit in
 	return list, rows.Err()
 }
 
+// RecordMiss 是 MySQL 专属（ON DUPLICATE KEY UPDATE + NOW()）；SQLite 版在 sqlite.go 单独实现。
 func (r *MySQLRepository) RecordMiss(ctx context.Context, keyword string) error {
 	if strings.TrimSpace(keyword) == "" {
 		return nil
@@ -434,7 +442,7 @@ func (r *MySQLRepository) RecordMiss(ctx context.Context, keyword string) error 
 }
 
 // AllTips 取全部tip文本
-func (r *MySQLRepository) AllTips(ctx context.Context) ([]string, error) {
+func (r *SQLRepository) AllTips(ctx context.Context) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx, "SELECT `text` FROM tips ORDER BY id")
 	if err != nil {
 		return nil, err
@@ -452,6 +460,6 @@ func (r *MySQLRepository) AllTips(ctx context.Context) ([]string, error) {
 	return list, rows.Err()
 }
 
-func (r *MySQLRepository) Close() error {
+func (r *SQLRepository) Close() error {
 	return r.db.Close()
 }

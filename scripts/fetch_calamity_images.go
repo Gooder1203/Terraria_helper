@@ -4,16 +4,17 @@
 // 灾厄物品在原版 wiki 里不存在，所以入库时 image_url 一直是空的。
 //
 // 用法：
-//   $env:TERRARIA_DSN = "root:你的密码@tcp(127.0.0.1:3306)/terraria?parseTime=true&charset=utf8mb4"
-//   go run ./scripts/fetch_calamity_images.go
+//
+//	$env:TERRARIA_DSN = "root:你的密码@tcp(127.0.0.1:3306)/terraria?parseTime=true&charset=utf8mb4"
+//	go run ./scripts/fetch_calamity_images.go
 //
 // 设计要点：
-//   1. 灾厄 wiki 没有 Items Cargo 表，改用 MediaWiki 的 imageinfo 按文件名直查
-//      （已验证：titles=File:Ashes of Annihilation.png&prop=imageinfo&iiprop=url 能拿到 URL）
-//   2. 两轮：先试 .png，查不到的再试 .gif（灾厄不少物品是 gif 动画）
-//   3. 只 UPDATE image_url，不碰其他字段——可重复运行（幂等）
-//   4. 带 User-Agent，否则 wiki.gg 返回 MWException
-//   5. 只处理 source='calamity' 的物品，不误伤原版图
+//  1. 灾厄 wiki 没有 Items Cargo 表，改用 MediaWiki 的 imageinfo 按文件名直查
+//     （已验证：titles=File:Ashes of Annihilation.png&prop=imageinfo&iiprop=url 能拿到 URL）
+//  2. 两轮：先试 .png，查不到的再试 .gif（灾厄不少物品是 gif 动画）
+//  3. 只 UPDATE image_url，不碰其他字段——可重复运行（幂等）
+//  4. 带 User-Agent，否则 wiki.gg 返回 MWException
+//  5. 只处理 source='calamity' 的物品，不误伤原版图
 package main
 
 import (
@@ -161,7 +162,11 @@ func fetchByExt(client *http.Client, items []ciItem, ext string, out map[string]
 		titleToName := make(map[string]string, len(batch))
 		titles := make([]string, len(batch))
 		for i, it := range batch {
-			t := "File:" + strings.ReplaceAll(it.Name, " ", "_") + ext
+			// 部分灾厄武器名带冒号（如 "P-LSR: Aerial Tracker"），但 wiki 上的图片
+			// 文件名去掉了冒号（"P-LSR Aerial Tracker.png"）。拼 File: 标题时同步去掉，
+			// 否则这类物品永远抓不到图。normalizeTitle 也用同一规则，保证返回名能匹配。
+			fname := strings.ReplaceAll(it.Name, ":", "")
+			t := "File:" + strings.ReplaceAll(fname, " ", "_") + ext
 			titles[i] = t
 			titleToName[normalizeTitle(t)] = it.Name
 		}
@@ -231,5 +236,6 @@ func fetchByExt(client *http.Client, items []ciItem, ext string, out map[string]
 
 // normalizeTitle 统一标题格式，便于请求名和返回名匹配
 func normalizeTitle(s string) string {
-	return strings.ToLower(strings.ReplaceAll(s, " ", "_"))
+	s = strings.ToLower(strings.ReplaceAll(s, " ", "_"))
+	return strings.ReplaceAll(s, ":", "")
 }

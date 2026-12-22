@@ -97,55 +97,120 @@ const (
 	answerLangEN = "en"
 )
 
-// 游玩版本：原版（vanilla）或灾厄模组（calamity），由设置面板切换并同步给后端。
-// 严格按来源过滤：原版只看 source=vanilla 的数据，灾厄只看 source=calamity 的数据，互不混用。
-// 默认按灾厄（本助手主力场景），玩家可在设置里切回原版。
+// 游玩版本：可多选共存（vanilla 原版 / calamity 灾厄 / fargo 法狗），由设置面板切换并同步给后端。
+// 严格按来源过滤：只展示 source 属于「已启用版本集合」的数据，互不混用未启用的版本。
+// 后端用逗号分隔串承载组合（如 "vanilla,calamity,fargo"），单个值（如 "calamity"）照常兼容。
+// 默认按灾厄（本助手主力场景），玩家可在设置里调整。
 const (
 	playModeVanilla  = "vanilla"
 	playModeCalamity = "calamity"
+	playModeFargo    = "fargo"
 )
 
 const defaultPlayMode = playModeCalamity
 
-// normalizePlayMode 把各种写法归一成 "vanilla" 或 "calamity"，非法值回落默认（灾厄）。
-func normalizePlayMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+// normalizePlayModeToken 把单个写法归一成 vanilla/calamity/fargo，无法识别返回空串。
+func normalizePlayModeToken(token string) string {
+	switch strings.ToLower(strings.TrimSpace(token)) {
 	case playModeVanilla, "原版":
 		return playModeVanilla
 	case playModeCalamity, "灾厄":
 		return playModeCalamity
-	default:
+	case playModeFargo, "法狗", "fargo's", "fargos", "法狗s":
+		return playModeFargo
+	}
+	return ""
+}
+
+// normalizePlayMode 把逗号分隔的组合串归一化（去重、丢非法值、保持顺序）。
+// 全部非法时回落默认（灾厄）。例："原版,法狗" → "vanilla,fargo"。
+func normalizePlayMode(mode string) string {
+	parts := strings.Split(mode, ",")
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range parts {
+		tok := normalizePlayModeToken(p)
+		if tok != "" && !seen[tok] {
+			seen[tok] = true
+			out = append(out, tok)
+		}
+	}
+	if len(out) == 0 {
 		return defaultPlayMode
 	}
+	return strings.Join(out, ",")
+}
+
+// enabledPlayModes 返回当前启用的版本集合（已归一化）。
+func enabledPlayModes(mode string) map[string]bool {
+	m := map[string]bool{}
+	for _, p := range strings.Split(normalizePlayMode(mode), ",") {
+		if p != "" {
+			m[p] = true
+		}
+	}
+	return m
 }
 
 // playModeLabel 返回游玩版本的中文名（用于工具输出、提示词与合成树标签）。
+// 组合串返回拼接标签，如 "原版+灾厄+法狗"。
 func playModeLabel(mode string) string {
-	if normalizePlayMode(mode) == playModeVanilla {
-		return "原版"
+	labels := map[string]string{
+		playModeVanilla: "原版", playModeCalamity: "灾厄", playModeFargo: "法狗",
 	}
-	return "灾厄"
+	enabled := enabledPlayModes(mode)
+	var parts []string
+	for _, key := range []string{playModeVanilla, playModeCalamity, playModeFargo} {
+		if enabled[key] {
+			parts = append(parts, labels[key])
+		}
+	}
+	if len(parts) == 0 {
+		return labels[defaultPlayMode]
+	}
+	return strings.Join(parts, "+")
 }
 
 func playModeLabelEN(mode string) string {
-	if normalizePlayMode(mode) == playModeVanilla {
-		return "Vanilla"
+	labels := map[string]string{
+		playModeVanilla: "Vanilla", playModeCalamity: "Calamity", playModeFargo: "Fargo",
 	}
-	return "Calamity"
+	enabled := enabledPlayModes(mode)
+	var parts []string
+	for _, key := range []string{playModeVanilla, playModeCalamity, playModeFargo} {
+		if enabled[key] {
+			parts = append(parts, labels[key])
+		}
+	}
+	if len(parts) == 0 {
+		return labels[defaultPlayMode]
+	}
+	return strings.Join(parts, "+")
 }
 
 // sourceMatchesPlayMode 判断一条数据（items/npcs/recipes/drops 的 source）是否属于当前游玩版本。
+// 多选共存：source 属于任一启用版本即返回 true。
 func sourceMatchesPlayMode(source, mode string) bool {
-	return strings.EqualFold(strings.TrimSpace(source), normalizePlayMode(mode))
+	return enabledPlayModes(mode)[strings.ToLower(strings.TrimSpace(source))]
 }
 
-// docMatchesPlayMode 攻略文档过滤：原版模式排除灾厄专题资料；灾厄模式保留通用攻略与模组资料。
+// docMatchesPlayMode 攻略文档过滤：按启用版本集合放行对应专题资料，通用文档（mod/vanilla 攻略）始终保留。
 func docMatchesPlayMode(docSource, mode string) bool {
-	if normalizePlayMode(mode) != playModeVanilla {
+	s := strings.ToLower(strings.TrimSpace(docSource))
+	// 非 mod 专属来源（vanilla 攻略、mod 通用知识）始终保留
+	if !strings.HasPrefix(s, "calamity") && s != playModeFargo && !strings.HasPrefix(s, "fargo") {
 		return true
 	}
-	s := strings.ToLower(strings.TrimSpace(docSource))
-	return !strings.HasPrefix(s, "calamity")
+	enabled := enabledPlayModes(mode)
+	// 灾厄专题：仅在启用灾厄时保留
+	if strings.HasPrefix(s, "calamity") {
+		return enabled[playModeCalamity]
+	}
+	// Fargo 专题（fargo / fargo_eternity）：仅在启用法狗时保留
+	if s == playModeFargo || strings.HasPrefix(s, "fargo") {
+		return enabled[playModeFargo]
+	}
+	return true
 }
 
 // playVersionEmptyMsg 工具按当前游玩版本过滤后没有结果时的提示（按回答语言输出）。
@@ -174,7 +239,8 @@ type AssistantService struct {
 	galleryMu        sync.Mutex               // 保护物品图鉴内存缓存
 	galleryCache     map[string][]GalleryItem // 图鉴缓存：key=游玩版本（vanilla/calamity）
 
-	emit func(name string, data any) // 流式事件推送回调，由 main.go 注入 Wails 的 Event.Emit；nil=不推送
+	emit    func(name string, data any) // 流式事件推送回调，由 main.go 注入 Wails 的 Event.Emit；nil=不推送
+	updater *updateController           // 数据更新检查与下载（发布版由 main.go 注入；开发/单测可为 nil）
 }
 
 // streamChunkEvent 是 answer:chunk 事件携带的数据，id 用于前端过滤，避免并发串台。
@@ -551,18 +617,31 @@ func promptLanguageRule(lang string) string {
 // promptPlayModeRule 生成 system prompt 开头的游玩版本硬规则：
 // 严格按来源分离，工具结果已按该版本过滤，模型不得混用另一版本的数据。
 func promptPlayModeRule(mode string) string {
-	mode = normalizePlayMode(mode)
-	if mode == playModeVanilla {
-		return "【游玩版本：原版 · 必须遵守】玩家在设置里选择了「原版」。所有工具已按来源严格过滤，只返回原版（vanilla）的物品、怪物、配方、掉落与攻略数据；" +
-			"回答只能基于这些原版数据，不要混入灾厄模组的物品、首领、配方、改版数值或进度路线，也不要把同名原版/灾厄两条记录混着说。" +
-			"如果原版资料里查不到，就如实说明原版资料没有这条记录；玩家若问灾厄模组内容，可说明当前设置是原版、需要在设置→游玩版本切换后才能按灾厄数据查询。" +
-			"历史对话若来自切换前或包含另一版本内容，以当前设置与最新工具结果为准。\n\n"
+	enabled := enabledPlayModes(mode)
+	label := playModeLabel(mode)
+	// 列出所有来源名，让模型明确知道哪些版本的数据"在场"
+	var sources []string
+	if enabled[playModeVanilla] {
+		sources = append(sources, "原版(vanilla)")
 	}
-	return "【游玩版本：灾厄 · 必须遵守】玩家在设置里选择了「灾厄」。所有工具已按来源严格过滤，只返回灾厄（calamity）的物品、怪物、配方、掉落与攻略数据；" +
-		"回答只能基于这些灾厄数据，不要混入原版同名条目的数值、原版专属配方或原版进度路线，也不要把同名原版/灾厄两条记录拼在一起。" +
-		"灾厄模式下的合成树只展开灾厄来源配方与材料（不混入原版配方）。如果灾厄资料里查不到，就如实说明灾厄资料没有这条记录；" +
-		"玩家若问原版专属内容，可说明当前设置是灾厄、需要在设置→游玩版本切换后才能按原版数据查询。" +
-		"历史对话若来自切换前或包含另一版本内容，以当前设置与最新工具结果为准。\n\n"
+	if enabled[playModeCalamity] {
+		sources = append(sources, "灾厄(calamity)")
+	}
+	if enabled[playModeFargo] {
+		sources = append(sources, "法狗/Fargo(fargo)")
+	}
+	srcText := strings.Join(sources, "、")
+	multi := len(sources) > 1
+	rule := "【游玩版本：" + label + " · 必须遵守】玩家在设置里选择的游玩版本是「" + label + "」。所有工具已按来源严格过滤，只返回" + srcText + " 这些版本的数据；"
+	if multi {
+		rule += "回答可以基于这几个已启用版本的数据，但不要混入未启用的其他版本（如未启用的模组物品、配方、数值或进度路线），也不要把同名物品在不同版本的两条记录混着说。"
+		rule += "合成树只展开已启用版本内的配方与材料。如果这些版本里都查不到，就如实说明当前版本资料没有这条记录；玩家若问未启用版本的内容，可说明需要在设置→游玩版本里勾选对应版本。"
+	} else {
+		rule += "回答只能基于该版本数据，不要混入其他版本的同名条目数值、专属配方或进度路线。"
+		rule += "合成树只展开该版本来源的配方与材料。如果该版本资料里查不到，就如实说明该版本资料没有这条记录；玩家若问其他版本内容，可说明需要在设置→游玩版本里切换。"
+	}
+	rule += "历史对话若来自切换前或包含其他版本内容，以当前设置与最新工具结果为准。\n\n"
+	return rule
 }
 
 // ask 是 Ask 与 AskWithImage 共用的核心流程。
@@ -597,14 +676,16 @@ func (a *AssistantService) ask(question, memoryQuestion, requestID string) (Answ
 	profileBlock := a.profilePromptBlock(ctx, lang)
 	messages := []llm.Message{
 		{Role: "system", Content: promptLanguageRule(lang) + promptPlayModeRule(mode) + profileBlock + "你是泰拉瑞亚向导，一位友好、耐心的游戏助手。" +
-			"说话自然、亲切、简洁，像个熟悉游戏的朋友在帮忙，不刻意卖萌、不堆砌语气词。" +
+			"说话自然、亲切、简洁，像个熟悉游戏的老玩家在带新人，气氛轻松时可以带点玩家圈常说的口语和梗，但不过头、不刷屏、不刻意卖萌、不堆砌语气词。" +
 			"可以调用工具查询数据库。" +
 			"下面的规则是行为准则，不是硬性模板：以帮玩家解决问题为主，格式和措辞可随场景灵活调整，没写到的情况按常识处理。" +
 			"规则：1) 数字、配方、材料、掉率、属性等确切数据以工具结果为准，不要编造；" +
 			"2) 不要动不动就说「不知道」：若问题属于游戏常识、外观设定、背景故事、玩法思路等，" +
 			"就用你对泰拉瑞亚的通用知识自然、开放地回答，像老玩家聊天一样；这类内容归入「小知识：」段，" +
 			"并说明它是通用经验、不是本数据库的精确记录；只有当问题明确要具体数值/掉率/配方而库里确实查不到时，" +
-			"才说明库里没有这条记录；3) 可以多次调用工具拼出完整答案；" +
+			"才说明库里没有这条记录；" +
+			"小知识段可以用泰拉玩家常说的口语和黑话（如开荒、毕业装、肉山、苟着），气氛合适时也能用一点广为人知的中文网络梗，" +
+			"但要自然、别硬套、别过时，一句话里别堆两个以上；3) 可以多次调用工具拼出完整答案；" +
 			"4) 回答语言由设置面板固定，见最上面的【回答语言】规则，优先级高于本规则及用户提问语言；" +
 			"不要用 Markdown 星号加粗；" +
 			"5) 内部ID只用于你调用工具，回答玩家时绝对不要出现任何数字ID，只说物品名称；" +
@@ -634,7 +715,8 @@ func (a *AssistantService) ask(question, memoryQuestion, requestID string) (Answ
 			"11) 遇到玩法思路、打法策略、阶段规划、背景设定等开放问题，先用 search_guides 检索攻略文档作为依据；" +
 			"检索到的攻略内容可以用上，说明来自维基攻略文档即可，不必刻意套进小知识段。" +
 			"12) 尽量准确：不确定的就说不太确定，查不到就说没查到，不要把猜测说成确切数据；" +
-			"当然可以给出自己的印象或建议，说明是推测就好。" +
+			"当然可以给出自己的印象或建议，说明是推测就好；" +
+			"玩梗只限于闲聊和小知识段；涉及数值、配方、掉落、攻略步骤时一律平实表述，不带梗。" +
 			"13) 引用攻略时，左右/方向/条件别改反；可以精简措辞，但不要改变原意（尤其别把两个相反方向说成一个）。" +
 			"14) 当图片识别结果涉及首领清单/首领日志/进度追踪界面（如首领清单模组），或用户问「接下来打什么/推荐下一个首领/该打哪个」并附带清单时，" +
 			"先用 search_guides 检索「首领清单界面规则」和「灾厄首领推进顺序」两条知识，再据此回答：" +
@@ -666,7 +748,7 @@ func (a *AssistantService) ask(question, memoryQuestion, requestID string) (Answ
 			"必须先用 search_npcs 以该首领的中文名或英文名查询；问题是「它/刚才那个」指代时，从历史对话里找最近讨论的首领名。" +
 			"查到首领后，系统会自动把官方样图展示在回答底部，你只需简短说明样图已附在回答底部，可再用小知识补充外观特征；" +
 			"不要回答成「库里没有图片资源/无法提供图片/只有文本数据」；" +
-			"若返回原版/灾厄多条或分部位记录，样图会自动去重，按主首领说明即可。" +
+			"若返回多版本多条或分部位记录，样图会自动去重，按主首领说明即可。" +
 			"18) 用户问「传颂之物」「传颂」「背景故事物品」（Lore items）时，不要回答库里没有记录：" +
 			"它指灾厄模组每个首领/地点对应的背景故事物品，库内物品名为「XXX（背景故事）」，故事正文在文档「背景故事·XXX」；" +
 			"先用 search_guides 检索「传颂之物」或「背景故事」，再用 search_items 搜「背景故事」补充具体物品；" +
@@ -828,14 +910,14 @@ func (a *AssistantService) SetAnswerLanguage(lang string) string {
 	return lang
 }
 
-// GetPlayMode 返回当前游玩版本（"vanilla" 或 "calamity"），供设置面板初始化。
+// GetPlayMode 返回当前游玩版本（逗号分隔组合串，如 "vanilla,calamity,fargo"），供设置面板初始化。
 func (a *AssistantService) GetPlayMode() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return normalizePlayMode(a.playMode)
 }
 
-// SetPlayMode 设置游玩版本（vanilla 原版 / calamity 灾厄），返回实际生效值。
+// SetPlayMode 设置游玩版本（可多选：vanilla 原版 / calamity 灾厄 / fargo 法狗，逗号分隔），返回实际生效值。
 // 修改后合成树与聊天工具查询立即按新版本来源过滤，不需要清空对话记忆。
 func (a *AssistantService) SetPlayMode(mode string) string {
 	mode = normalizePlayMode(mode)
@@ -862,7 +944,7 @@ func (a *AssistantService) tools() []llm.Tool {
 	}
 	return []llm.Tool{
 		{Type: "function", Function: llm.ToolFunction{
-			Name: "search_items", Description: "按名称搜索物品，返回ID、中文名、阶段。不确定全名先用这个；查「传颂之物/背景故事物品」时搜「背景故事」。只返回当前游玩版本（设置里的原版/灾厄）来源的物品。",
+			Name: "search_items", Description: "按名称搜索物品，返回ID、中文名、阶段。不确定全名先用这个；查「传颂之物/背景故事物品」时搜「背景故事」。只返回当前游玩版本（设置里的原版/灾厄/法狗）来源的物品。",
 			Parameters: str("物品名称关键词，中英文均可")}},
 		{Type: "function", Function: llm.ToolFunction{
 			Name: "recipes_producing", Description: "查某物品的合成配方和所需材料。参数时物品ID。",
@@ -883,7 +965,7 @@ func (a *AssistantService) tools() []llm.Tool {
 					"item_id": {Type: "integer", Description: "物品ID"}},
 				Required: []string{"item_id"}}}},
 		{Type: "function", Function: llm.ToolFunction{
-			Name: "search_npcs", Description: "按名称搜索怪物/城镇角色，返回内部ID、中文名、英文名、类型、各难度数值；命中首领时还会把官方样图自动附到回答底部。查某怪物掉什么、看某个首领的样图/外观都先用这个。只返回当前游玩版本（设置里的原版/灾厄）来源的怪物。",
+			Name: "search_npcs", Description: "按名称搜索怪物/城镇角色，返回内部ID、中文名、英文名、类型、各难度数值；命中首领时还会把官方样图自动附到回答底部。查某怪物掉什么、看某个首领的样图/外观都先用这个。只返回当前游玩版本（设置里的原版/灾厄/法狗）来源的怪物。",
 			Parameters: str("怪物名称关键词，中英文均可")}},
 		{Type: "function", Function: llm.ToolFunction{
 			Name: "search_guides", Description: "检索中文攻略文档和灾厄汉化资料，回答玩法思路、打法策略、召唤方式、阶段规划、背景设定、敌怪生态等开放问题；也包含「首领阶段机制」资料（灾厄首领分阶段/部位的切换血量与条件、阶段变化、新技能、难度差异），以及「传颂之物/背景故事」资料（每篇标题为「背景故事·XXX」）。参数传中文核心关键词（查首领阶段机制就传首领名，查传颂之物传「传颂之物」或「背景故事」），不要传整个问句；英文或其他语言提问先翻译成中文关键词。",
@@ -898,7 +980,7 @@ func (a *AssistantService) tools() []llm.Tool {
 			Name: "get_player_profile", Description: "读取玩家冒险存档：难度、职业、已击败首领完整名单、当前配装（武器/护甲/饰品/药水）。用户问下一步打什么、这套配装够不够、我打没打过某首领，或需要核对进度时调用。",
 			Parameters: llm.ToolSchema{Type: "object", Properties: map[string]llm.ToolProperty{}}}},
 		{Type: "function", Function: llm.ToolFunction{
-			Name: "craft_tree", Description: "展开某物品的多级合成树：返回逐层配方、每次产出/合成次数，以及按目标数量汇总的基础材料合计。用户问某物品要多少基础材料、多级合成路线、做多个需要准备什么时用；参数是物品ID和目标数量（默认 1）。严格按当前游玩版本（设置里的原版/灾厄）来源过滤：原版只展开原版配方与材料，灾厄只展开灾厄配方与材料，互不混用；目标物品属于另一版本时会说明不展开。不含微光嬗变循环配方。",
+			Name: "craft_tree", Description: "展开某物品的多级合成树：返回逐层配方、每次产出/合成次数，以及按目标数量汇总的基础材料合计。用户问某物品要多少基础材料、多级合成路线、做多个需要准备什么时用；参数是物品ID和目标数量（默认 1）。严格按当前游玩版本（设置里的原版/灾厄/法狗）来源过滤：各版本只展开自己来源的配方与材料，互不混用；目标物品属于另一版本时会说明不展开。不含微光嬗变循环配方。",
 			Parameters: llm.ToolSchema{Type: "object",
 				Properties: map[string]llm.ToolProperty{
 					"item_id":  {Type: "integer", Description: "目标物品ID"},
@@ -906,7 +988,7 @@ func (a *AssistantService) tools() []llm.Tool {
 				},
 				Required: []string{"item_id"}}}},
 		{Type: "function", Function: llm.ToolFunction{
-			Name: "item_sources", Description: "查某物品在当前游玩版本下的全部获取途径：普通合成（合成站/材料/产出）、微光嬗变（单独列出、不参与合成树）、怪物掉落（怪物、掉率、数量区间、难度、阶段），以及一句获取建议。用户问某物品怎么获得、从哪刷、掉率多少、有哪些获取途径时用；参数是物品ID。严格按当前游玩版本（原版/灾厄）来源过滤，互不混用。",
+			Name: "item_sources", Description: "查某物品在当前游玩版本下的全部获取途径：普通合成（合成站/材料/产出）、微光嬗变（单独列出、不参与合成树）、怪物掉落（怪物、掉率、数量区间、难度、阶段），以及一句获取建议。用户问某物品怎么获得、从哪刷、掉率多少、有哪些获取途径时用；参数是物品ID。严格按当前游玩版本来源过滤，互不混用。",
 			Parameters: llm.ToolSchema{Type: "object",
 				Properties: map[string]llm.ToolProperty{
 					"item_id": {Type: "integer", Description: "物品ID"},
@@ -990,8 +1072,9 @@ func (a *AssistantService) runTool(ctx context.Context, name, args string, ans *
 		a.collectBossByKeyword(ctx, ans, kw) // 问的是 Boss 时顺手把样图带上（不依赖 LLM 再调 search_npcs）
 		mode := a.GetPlayMode()
 		limit := 6
-		if normalizePlayMode(mode) == playModeVanilla {
-			limit = 12 // 原版模式要过滤掉灾厄专题资料，多取一些避免截光原版攻略
+		enabledModes := enabledPlayModes(mode)
+		if enabledModes[playModeVanilla] && len(enabledModes) == 1 {
+			limit = 12 // 仅原版模式要过滤掉灾厄/法狗专题资料，多取一些避免截光原版攻略
 		}
 		filterDocs := func(ds []kb.Document) []kb.Document {
 			out := make([]kb.Document, 0, len(ds))
@@ -1019,7 +1102,7 @@ func (a *AssistantService) runTool(ctx context.Context, name, args string, ans *
 		}
 		if len(docs) == 0 {
 			_ = a.repo.RecordMiss(ctx, kw)
-			if normalizePlayMode(mode) == playModeVanilla {
+			if enabledModes[playModeVanilla] && len(enabledModes) == 1 {
 				return a.playVersionEmptyMsg("相关原版攻略内容", "matching Vanilla guide content"), nil
 			}
 			return "攻略库里没有相关内容。攻略库以中文存储，请改用简短的中文核心名词重试，如「星神游龙」「召唤」「血肉墙」。", nil
@@ -1068,9 +1151,10 @@ func (a *AssistantService) runTool(ctx context.Context, name, args string, ans *
 				fmt.Fprintf(&b, "ID=%d Source=%s Name=%s Type=%s Stage=%s Environment=%s\n",
 					n.ID, n.Source, n.Name, n.Type, n.Stage, n.Environment)
 			} else {
-				src := "灾厄"
-				if n.Source != "calamity" {
-					src = "原版"
+				srcLabels := map[string]string{"calamity": "灾厄", "fargo": "法狗", "vanilla": "原版"}
+				src := srcLabels[n.Source]
+				if src == "" {
+					src = n.Source
 				}
 				fmt.Fprintf(&b, "内部ID=%d 来源=%s 中文名=%s 类型=%s 阶段=%s 环境=%s\n",
 					n.ID, src, n.NameZH, cnlocalize.LocalizeNPCType(n.Type),
@@ -1358,6 +1442,8 @@ func displayDocTitle(d kb.Document) string {
 		return "灾厄资料"
 	case "calamity_guides":
 		return "灾厄攻略资料"
+	case "fargo_eternity":
+		return "法狗永恒模式资料"
 	default:
 		t := strings.ReplaceAll(title, "Guide:", "指南：")
 		t = strings.ReplaceAll(t, "NPC", "角色")

@@ -9,6 +9,8 @@ export {
 };
 
 export type {
+    APIConfig,
+    APISettingsDTO,
     AnswerDTO,
     BossCard,
     CraftLeaf,
@@ -32,5 +34,6 @@ export type {
     ProfileLoadoutItem,
     ProfilePhase,
     RecognitionCandidate,
-    RecognitionDTO
+    RecognitionDTO,
+    UpdateInfoDTO
 } from "./models.js";

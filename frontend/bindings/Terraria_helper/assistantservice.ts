@@ -14,6 +14,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function ApplyDataUpdate(): $CancellablePromise<string> {
+    return $Call.ByID(2699498350);
+}
+
 /**
  * Ask 回答一个问题。方法名首字母大写 -→ Wails 自动生成前端绑定。
  * 先查 repo 得到结构化事实，再让 LLM 润色成口语回答。
@@ -41,11 +45,22 @@ export function AskWithImage(question: string, imageBase64: string, mimeType: st
     return $Call.ByID(1996218775, question, imageBase64, mimeType, requestID);
 }
 
+export function CheckForUpdates(): $CancellablePromise<$models.UpdateInfoDTO> {
+    return $Call.ByID(1255787460);
+}
+
 /**
  * ClearHistory 清空对话记忆，供前端「新对话」按钮调用（Wails 自动生成绑定）。
  */
 export function ClearHistory(): $CancellablePromise<void> {
     return $Call.ByID(137642542);
+}
+
+/**
+ * GetAPISettings 返回当前模型配置状态（不暴露 key）。
+ */
+export function GetAPISettings(): $CancellablePromise<$models.APISettingsDTO> {
+    return $Call.ByID(2820293212);
 }
 
 /**
@@ -102,7 +117,7 @@ export function GetMaxHistoryRounds(): $CancellablePromise<number> {
 }
 
 /**
- * GetPlayMode 返回当前游玩版本（"vanilla" 或 "calamity"），供设置面板初始化。
+ * GetPlayMode 返回当前游玩版本（逗号分隔组合串，如 "vanilla,calamity,fargo"），供设置面板初始化。
  */
 export function GetPlayMode(): $CancellablePromise<string> {
     return $Call.ByID(4241488566);
@@ -113,6 +128,10 @@ export function GetPlayMode(): $CancellablePromise<string> {
  */
 export function GetPlayerProfile(): $CancellablePromise<$models.PlayerProfileView> {
     return $Call.ByID(317482991);
+}
+
+export function GetUpdateInfo(): $CancellablePromise<$models.UpdateInfoDTO> {
+    return $Call.ByID(2018252154);
 }
 
 /**
@@ -153,6 +172,14 @@ export function SearchProfileItems(keyword: string): $CancellablePromise<$models
 }
 
 /**
+ * SetAPISettings 运行时更新模型配置：重建 client 并持久化到 config.json。
+ * 传空 key 表示保留原 key（前端输入框留空时不覆盖）；传空 URL/Model 用默认值。
+ */
+export function SetAPISettings(cfg: $models.APIConfig): $CancellablePromise<string> {
+    return $Call.ByID(1404825680, cfg);
+}
+
+/**
  * SetAnswerLanguage 设置回答语言（目前只支持 zh 中文 / en 英文），返回实际生效值。
  * 修改后下一条回答即按新语言生成，不需要清空对话记忆。
  */
@@ -169,11 +196,15 @@ export function SetMaxHistoryRounds(rounds: number): $CancellablePromise<number>
 }
 
 /**
- * SetPlayMode 设置游玩版本（vanilla 原版 / calamity 灾厄），返回实际生效值。
+ * SetPlayMode 设置游玩版本（可多选：vanilla 原版 / calamity 灾厄 / fargo 法狗，逗号分隔），返回实际生效值。
  * 修改后合成树与聊天工具查询立即按新版本来源过滤，不需要清空对话记忆。
  */
 export function SetPlayMode(mode: string): $CancellablePromise<string> {
     return $Call.ByID(3334391794, mode);
+}
+
+export function SetUpdateSource(url: string): $CancellablePromise<string> {
+    return $Call.ByID(200266411, url);
 }
 
 /**

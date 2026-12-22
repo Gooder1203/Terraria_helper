@@ -2,7 +2,7 @@ import { AssistantService } from "../bindings/Terraria_helper";
 import type {
     AnswerDTO, BossCard, CraftLeaf, CraftNode, CraftTreeView, GalleryFacet, GalleryItem, GalleryPage,
     ItemCard, ItemSourceDrop, ItemSourceRecipe, ItemSourcesView, PlayerProfile, PlayerProfileView,
-    RecognitionCandidate, RecognitionDTO
+    RecognitionCandidate, RecognitionDTO, UpdateInfoDTO
 } from "../bindings/Terraria_helper";
 import { Events } from "@wailsio/runtime";
 
@@ -130,24 +130,45 @@ AssistantService.SetAnswerLanguage(answerLanguage)
     .catch(e => console.error('同步回答语言失败:', e));
 
 
-// ===== 游玩版本：原版（vanilla）/ 灾厄（calamity），存 localStorage 并同步给后端 =====
-// 严格按来源过滤：原版模式合成树与聊天只查原版数据，灾厄模式只查灾厄数据，互不混用。
-// 默认按灾厄（本助手主力场景），玩家可在设置面板切换为原版。
+// ===== 游玩版本：可多选共存（vanilla 原版 / calamity 灾厄 / fargo 法狗）=====
+// 严格按来源过滤：合成树与聊天只查已勾选版本的数据，未勾选版本的配方/材料/条目不混入。
+// 用逗号分隔串承载组合（如 'vanilla,calamity,fargo'），旧的单值（如 'calamity'）照常兼容。
+// 默认按灾厄（本助手主力场景），玩家可在设置面板勾选任意组合。
 const PLAY_MODE_STORAGE_KEY = 'terraria-play-mode';
 const PLAY_MODE_OPTIONS = [
     { value: 'vanilla', label: '原版' },
     { value: 'calamity', label: '灾厄' },
+    { value: 'fargo', label: '法狗' },
 ] as const;
-type PlayMode = typeof PLAY_MODE_OPTIONS[number]['value'];
-let playMode: PlayMode = localStorage.getItem(PLAY_MODE_STORAGE_KEY) === 'vanilla' ? 'vanilla' : 'calamity';
-
-function playModeLabel(mode: PlayMode = playMode): string {
-    return mode === 'vanilla' ? '原版' : '灾厄';
-}
+type PlayMode = string; // 逗号分隔的组合串
+const PLAY_MODE_LABELS: Record<string, string> = { vanilla: '原版', calamity: '灾厄', fargo: '法狗' };
 
 function normalizePlayModeValue(raw: string): PlayMode {
-    return raw === 'vanilla' ? 'vanilla' : 'calamity';
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const token of String(raw || '').split(',')) {
+        const t = token.trim().toLowerCase();
+        const key = t === '原版' ? 'vanilla' : t === '灾厄' ? 'calamity' : (t === '法狗' || t === 'fargos' || t === "fargo's") ? 'fargo' : t;
+        if (PLAY_MODE_LABELS[key] && !seen.has(key)) {
+            seen.add(key);
+            out.push(key);
+        }
+    }
+    return out.length ? out.join(',') : 'calamity';
 }
+
+function playModeSet(mode: PlayMode = playMode): Set<string> {
+    return new Set(String(mode || '').split(',').filter(Boolean));
+}
+
+function playModeLabel(mode: PlayMode = playMode): string {
+    const order = ['vanilla', 'calamity', 'fargo'];
+    const set = playModeSet(mode);
+    const labels = order.filter(v => set.has(v)).map(v => PLAY_MODE_LABELS[v]);
+    return labels.length ? labels.join('+') : '灾厄';
+}
+
+let playMode: PlayMode = normalizePlayModeValue(localStorage.getItem(PLAY_MODE_STORAGE_KEY) || 'calamity');
 
 function applyPlayMode(mode: PlayMode) {
     playMode = normalizePlayModeValue(mode);
@@ -1623,6 +1644,14 @@ function showToast(text: string) {
     toastTimer = window.setTimeout(() => toastEl?.classList.remove('show'), 2000);
 }
 
+// 后台检查到新数据时轻提示，详细操作在「设置 → 数据与更新」里
+Events.On('update:available', (ev: { data: UpdateInfoDTO }) => {
+    const d = ev.data;
+    if (d && d.HasDataUpdate) {
+        showToast(`发现新数据版本 ${d.LatestDataVersion}，可在设置 → 数据与更新中下载`);
+    }
+});
+
 
 // ===== 图片查看器与复制：上传预览图、已发送图片都能点击放大查看 / 单独复制 =====
 let imageViewerEl: HTMLDivElement | null = null;
@@ -3083,7 +3112,7 @@ function openGallery(restore?: GalleryNavState) {
         const filtering = !!searchInput.value.trim() || !!kindSelect.value || !!stageSelect.value;
         const mode = playModeLabel();
         if (filtering) {
-            return `没有符合条件的物品，换个关键词或筛选条件试试。当前游玩版本：${mode}（严格按来源过滤，设置里可切换原版 / 灾厄）`;
+            return `没有符合条件的物品，换个关键词或筛选条件试试。当前游玩版本：${mode}（严格按来源过滤，设置里可勾选原版 / 灾厄 / 法狗）`;
         }
         return `当前游玩版本（${mode}）下还没有可展示的图鉴物品。`;
     };
@@ -3391,7 +3420,7 @@ function openCraftPanel(itemID?: number, restore?: { quantity?: number; selectio
                 if (seq !== craftSearchSeq || craftOverlay !== overlay) return;
                 const list = items || [];
                 if (!list.length) {
-                    showSearchHint(`没找到相关物品，换个更短的名字试试（当前游玩版本：${playModeLabel()}，严格按来源过滤；可先在设置 → 游玩版本里切换）`);
+                    showSearchHint(`没找到相关物品，换个更短的名字试试（当前游玩版本：${playModeLabel()}，严格按来源过滤；可先在设置 → 游玩版本里勾选对应版本）`);
                     return;
                 }
                 searchResults.hidden = false;
@@ -3450,7 +3479,7 @@ function openCraftPanel(itemID?: number, restore?: { quantity?: number; selectio
         loadCraftTree();
     } else {
         const body = craftBodyEl();
-        body?.replaceChildren(profileDiv('craft-empty', `在上面的搜索框输入目标物品的中文名，开始拆解配方与规划材料；也可以在聊天里悬停物品，点「展开合成树 →」直接打开。当前游玩版本：${playModeLabel()}（严格按来源过滤，设置里可切换原版 / 灾厄）。`));
+        body?.replaceChildren(profileDiv('craft-empty', `在上面的搜索框输入目标物品的中文名，开始拆解配方与规划材料；也可以在聊天里悬停物品，点「展开合成树 →」直接打开。当前游玩版本：${playModeLabel()}（严格按来源过滤，设置里可勾选原版 / 灾厄 / 法狗）。`));
         setCraftCopyEnabled(false);
         searchInput.focus();
     }
@@ -3913,9 +3942,9 @@ function openSettings(restoreScrollTop = 0) {
                     </section>
                     <section class="settings-section">
                         <h3>游玩版本</h3>
-                        <div class="settings-label">你正在玩原版还是灾厄模组<span class="settings-hint">切换后立即生效</span></div>
+                        <div class="settings-label">你装了哪些内容？可多选共存<span class="settings-hint">切换后立即生效</span></div>
                         <div class="seg-options" data-role="playmode"></div>
-                        <div class="settings-note">默认「灾厄」。合成树与聊天查询会严格按所选版本来源过滤：原版只展开/回答原版数据，灾厄只展开/回答灾厄数据，两版的配方、材料与同名条目不会混用。改了之后重新打开合成树或提问即按新版本。</div>
+                        <div class="settings-note">默认只勾「灾厄」。可同时勾选多个（如原版+灾厄+法狗），合成树与聊天查询只展示已勾选版本的数据，未勾选版本的配方、材料与同名条目不会混入。至少保留一个；点最后一个已选项不会取消。改了之后重新打开合成树或提问即按新设置。</div>
                     </section>
                     <section class="settings-section">
                         <h3>对话记忆</h3>
@@ -3936,10 +3965,34 @@ function openSettings(restoreScrollTop = 0) {
                         <div class="vision-test-result" data-role="vision-result" hidden></div>
                     </section>
                     <section class="settings-section">
+                        <h3>模型配置</h3>
+                        <div class="settings-label">自己填 API Key（发给朋友时让他们在这里填）<span class="settings-hint">保存后立即生效</span></div>
+                        <div class="settings-note">留空的输入框表示保留原值。Key 明文保存在本机 %APPDATA%/Terraria_helper/config.json，别在公用电脑上填。</div>
+                        <div class="api-config-grid">
+                            <label class="api-field"><span>文本 API Key</span><input type="password" class="picker-input" data-role="cfg-text-key" placeholder="sk-..." autocomplete="off"></label>
+                            <label class="api-field"><span>文本接口地址</span><input type="text" class="picker-input" data-role="cfg-text-base" placeholder="https://api.deepseek.com"></label>
+                            <label class="api-field"><span>文本模型名</span><input type="text" class="picker-input" data-role="cfg-text-model" placeholder="deepseek-v4-flash"></label>
+                            <label class="api-field"><span>视觉 API Key（识图用，可不填）</span><input type="password" class="picker-input" data-role="cfg-vision-key" placeholder="留空则不启用识图" autocomplete="off"></label>
+                            <label class="api-field"><span>视觉接口地址</span><input type="text" class="picker-input" data-role="cfg-vision-base" placeholder="https://open.bigmodel.cn/api/paas/v4"></label>
+                            <label class="api-field"><span>视觉模型名</span><input type="text" class="picker-input" data-role="cfg-vision-model" placeholder="glm-4.6v-flash"></label>
+                        </div>
+                        <div class="api-status" data-role="cfg-status"></div>
+                        <button class="seg-btn api-save-btn" data-role="cfg-save">保存模型配置</button>
+                    </section>
+                    <section class="settings-section">
+                        <h3>数据与更新</h3>
+                        <div class="settings-note">当前数据版本 <span data-role="upd-cur">—</span> · 应用 v<span data-role="upd-app">0.2.0</span>。更新只替换知识库，玩家存档与 API Key 不受影响。</div>
+                        <label class="api-field"><span>更新源地址（可选，填 update.json 的链接）</span><input type="text" class="picker-input" data-role="upd-url" placeholder="https://.../update.json"></label>
+                        <div class="api-status" data-role="upd-status"></div>
+                        <button class="seg-btn api-save-btn" data-role="upd-check">检查更新</button>
+                        <button class="seg-btn api-save-btn" data-role="upd-save-source">保存更新源</button>
+                        <button class="seg-btn api-save-btn" data-role="upd-apply" hidden>立即下载新数据</button>
+                    </section>
+                    <section class="settings-section">
                         <h3>关于</h3>
-                        <div class="about-app">Terraria 小助手 <span class="about-ver">v0.1.0</span></div>
-                        <div class="about-desc">本地运行的 Terraria 与灾厄模组资料问答助手。</div>
-                        <div class="about-line">数据来源：Terraria Wiki、Calamity Mod Wiki、Calamity 汉化包</div>
+                        <div class="about-app">Terraria 小助手 <span class="about-ver">v0.2.0</span></div>
+                        <div class="about-desc">本地运行的 Terraria、灾厄与 Fargo 模组资料问答助手。</div>
+                        <div class="about-line">数据来源：Terraria Wiki、Calamity Mod Wiki、Calamity 汉化包、Fargo 模组 Wiki</div>
                         <div class="about-line">字体：缝合像素字体 Fusion Pixel Font（SIL OFL 1.1）</div>
                         <div class="about-line">声明：仅供个人学习与游戏参考，数据以官方 Wiki 与游戏内为准。</div>
                     </section>
@@ -3990,23 +4043,33 @@ function openSettings(restoreScrollTop = 0) {
     languageBtns.forEach((b, j) =>
         b.classList.toggle('active', LANGUAGE_OPTIONS[j].value === answerLanguage));
 
-    // 游玩版本：原版 / 灾厄（影响合成树与聊天工具的来源过滤）
+    // 游玩版本：多选共存（原版 / 灾厄 / 法狗），影响合成树与聊天工具的来源过滤
     const playModeBox = overlay.querySelector('[data-role="playmode"]') as HTMLDivElement;
     const playModeBtns: HTMLButtonElement[] = [];
+    const refreshPlayModeBtns = () => {
+        const set = playModeSet();
+        playModeBtns.forEach((b, j) => b.classList.toggle('active', set.has(PLAY_MODE_OPTIONS[j].value)));
+    };
     PLAY_MODE_OPTIONS.forEach(opt => {
         const btn = document.createElement('button');
         btn.className = 'seg-btn';
         btn.textContent = opt.label;
         btn.addEventListener('click', () => {
-            applyPlayMode(opt.value);
-            playModeBtns.forEach((b, j) =>
-                b.classList.toggle('active', PLAY_MODE_OPTIONS[j].value === playMode));
+            const set = playModeSet();
+            if (set.has(opt.value)) {
+                if (set.size <= 1) return; // 至少保留一个版本
+                set.delete(opt.value);
+            } else {
+                set.add(opt.value);
+            }
+            // 固定顺序拼接，保证 'vanilla,calamity,fargo' 稳定
+            applyPlayMode(PLAY_MODE_OPTIONS.filter(o => set.has(o.value)).map(o => o.value).join(','));
+            refreshPlayModeBtns();
         });
         playModeBtns.push(btn);
         playModeBox.appendChild(btn);
     });
-    playModeBtns.forEach((b, j) =>
-        b.classList.toggle('active', PLAY_MODE_OPTIONS[j].value === playMode));
+    refreshPlayModeBtns();
 
     // 对话记忆轮数
     const historyBox = overlay.querySelector('[data-role="history"]') as HTMLDivElement;
@@ -4065,6 +4128,106 @@ function openSettings(restoreScrollTop = 0) {
         } finally {
             visionTestBtn.disabled = false;
             visionTestBtn.textContent = '测试识图连接';
+        }
+    });
+
+    // 模型配置：加载状态 + 保存（key 输入框留空表示保留原值）
+    const cfgStatus = overlay.querySelector('[data-role="cfg-status"]') as HTMLDivElement;
+    const cfgSaveBtn = overlay.querySelector('[data-role="cfg-save"]') as HTMLButtonElement;
+    const cfgFields = {
+        textKey: overlay.querySelector('[data-role="cfg-text-key"]') as HTMLInputElement,
+        textBase: overlay.querySelector('[data-role="cfg-text-base"]') as HTMLInputElement,
+        textModel: overlay.querySelector('[data-role="cfg-text-model"]') as HTMLInputElement,
+        visionKey: overlay.querySelector('[data-role="cfg-vision-key"]') as HTMLInputElement,
+        visionBase: overlay.querySelector('[data-role="cfg-vision-base"]') as HTMLInputElement,
+        visionModel: overlay.querySelector('[data-role="cfg-vision-model"]') as HTMLInputElement,
+    };
+    AssistantService.GetAPISettings().then(s => {
+        cfgStatus.textContent = `文本模型：${s.TextConfigured ? '已配置' : '未配置'}（${s.TextModel || '—'}） · 视觉模型：${s.VisionConfigured ? '已配置' : '未配置'}`;
+        cfgFields.textBase.value = s.TextBaseURL || '';
+        cfgFields.textModel.value = s.TextModel || '';
+        cfgFields.visionBase.value = s.VisionBaseURL || '';
+        cfgFields.visionModel.value = s.VisionModel || '';
+    }).catch(e => { cfgStatus.textContent = '读取配置失败：' + (e instanceof Error ? e.message : String(e)); });
+    cfgSaveBtn.addEventListener('click', async () => {
+        cfgSaveBtn.disabled = true;
+        cfgStatus.textContent = '保存中…';
+        try {
+            const msg = await AssistantService.SetAPISettings({
+                text_api_key: cfgFields.textKey.value.trim(),
+                text_base_url: cfgFields.textBase.value.trim(),
+                text_model: cfgFields.textModel.value.trim(),
+                vision_api_key: cfgFields.visionKey.value.trim(),
+                vision_base_url: cfgFields.visionBase.value.trim(),
+                vision_model: cfgFields.visionModel.value.trim(),
+                update_url: '',
+            });
+            cfgStatus.textContent = msg;
+            cfgFields.textKey.value = '';
+            cfgFields.visionKey.value = '';
+        } catch (err) {
+            cfgStatus.textContent = '保存失败：' + (err instanceof Error ? err.message : String(err));
+        } finally {
+            cfgSaveBtn.disabled = false;
+        }
+    });
+
+    // 数据与更新：展示当前版本、检查更新、配置更新源、下载新数据
+    const updCur = overlay.querySelector('[data-role="upd-cur"]') as HTMLSpanElement;
+    const updApp = overlay.querySelector('[data-role="upd-app"]') as HTMLSpanElement;
+    const updURL = overlay.querySelector('[data-role="upd-url"]') as HTMLInputElement;
+    const updStatus = overlay.querySelector('[data-role="upd-status"]') as HTMLDivElement;
+    const updCheckBtn = overlay.querySelector('[data-role="upd-check"]') as HTMLButtonElement;
+    const updSaveBtn = overlay.querySelector('[data-role="upd-save-source"]') as HTMLButtonElement;
+    const updApplyBtn = overlay.querySelector('[data-role="upd-apply"]') as HTMLButtonElement;
+    const renderUpdateInfo = (info: UpdateInfoDTO) => {
+        updCur.textContent = info.CurrentDataVersion || '未标注';
+        updApp.textContent = info.AppVersion || '0.2.0';
+        if (document.activeElement !== updURL) updURL.value = info.ManifestURL || '';
+        const parts: string[] = [];
+        if (info.Status) parts.push(info.Status);
+        if (info.Notes) parts.push(info.Notes);
+        if (info.HasAppUpdate) parts.push(`应用有新版本 v${info.LatestAppVersion}${info.InstallerURL ? '：' + info.InstallerURL : ''}`);
+        updStatus.textContent = parts.join(' · ');
+        updApplyBtn.hidden = !info.HasDataUpdate;
+    };
+    AssistantService.GetUpdateInfo().then(renderUpdateInfo).catch(e => {
+        updStatus.textContent = '读取版本信息失败：' + (e instanceof Error ? e.message : String(e));
+    });
+    updCheckBtn.addEventListener('click', async () => {
+        updCheckBtn.disabled = true;
+        updStatus.textContent = '检查中…';
+        try {
+            renderUpdateInfo(await AssistantService.CheckForUpdates());
+        } catch (e) {
+            updStatus.textContent = '检查失败：' + (e instanceof Error ? e.message : String(e));
+        } finally {
+            updCheckBtn.disabled = false;
+        }
+    });
+    updSaveBtn.addEventListener('click', async () => {
+        updSaveBtn.disabled = true;
+        try {
+            const msg = await AssistantService.SetUpdateSource(updURL.value.trim());
+            showToast(msg);
+            renderUpdateInfo(await AssistantService.CheckForUpdates());
+        } catch (e) {
+            updStatus.textContent = '保存更新源失败：' + (e instanceof Error ? e.message : String(e));
+        } finally {
+            updSaveBtn.disabled = false;
+        }
+    });
+    updApplyBtn.addEventListener('click', async () => {
+        updApplyBtn.disabled = true;
+        updStatus.textContent = '正在下载并校验新数据…';
+        try {
+            const msg = await AssistantService.ApplyDataUpdate();
+            updStatus.textContent = msg;
+            renderUpdateInfo(await AssistantService.GetUpdateInfo());
+        } catch (e) {
+            updStatus.textContent = '更新失败：' + (e instanceof Error ? e.message : String(e));
+        } finally {
+            updApplyBtn.disabled = false;
         }
     });
 

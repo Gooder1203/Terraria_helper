@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"Terraria_helper/internal/kb"
 	"Terraria_helper/scripts/cnlocalize"
 )
 
@@ -112,9 +113,18 @@ func (a *AssistantService) galleryItems(mode string) ([]GalleryItem, error) {
 	}
 	a.galleryMu.Unlock()
 
-	raw, err := a.repo.ListItemsForGallery(context.Background(), mode)
-	if err != nil {
-		return nil, err
+	// 多选共存：对每个启用版本分别查询再合并（repo 的 ListItemsForGallery 只接受单一 source）
+	var raw []kb.Item
+	for _, src := range strings.Split(mode, ",") {
+		src = strings.TrimSpace(src)
+		if src == "" {
+			continue
+		}
+		part, err := a.repo.ListItemsForGallery(context.Background(), src)
+		if err != nil {
+			return nil, err
+		}
+		raw = append(raw, part...)
 	}
 	items := make([]GalleryItem, 0, len(raw))
 	seen := make(map[int]bool, len(raw))
@@ -141,6 +151,7 @@ func (a *AssistantService) galleryItems(mode string) ([]GalleryItem, error) {
 		if nameZH == "" {
 			nameZH = it.Name
 		}
+		srcLabel := playModeLabel(it.Source) // 单条物品显示自己的来源，不是整个组合
 		items = append(items, GalleryItem{
 			ID:       it.ID,
 			NameZH:   nameZH,
@@ -148,7 +159,7 @@ func (a *AssistantService) galleryItems(mode string) ([]GalleryItem, error) {
 			ImageURL: it.ImageURL,
 			Type:     typeName,
 			Stage:    stageName,
-			Source:   playModeLabel(mode),
+			Source:   srcLabel,
 		})
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].ID < items[j].ID })

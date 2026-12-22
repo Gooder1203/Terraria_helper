@@ -37,49 +37,87 @@ func init() {
 // 随后运行应用，并记录可能出现的错误。
 func main() {
 
-	//从环境变量读取库连接串，密码不写进代码
+	// 数据层双模式：
+	//   - 开发版：设了 TERRARIA_DSN → 连 MySQL（抓取脚本、测试继续用）
+	//   - 发布版：没设 TERRARIA_DSN → 用内嵌 SQLite（首次解压到 %APPDATA%，不覆盖用户数据）
+	var repo kb.Repository
+	var updateDir string
 	dsn := os.Getenv("TERRARIA_DSN")
-	if dsn == "" {
-		log.Fatal("环境变量 TERRARIA_DSN 未设置，无法连接数据库")
-	}
-
-	//按顺序创建：repo → service
-	repo, err := kb.NewMySQLRepository(dsn)
-	if err != nil {
-		log.Fatal("连接数据库失败：", err)
+	if dsn != "" {
+		r, err := kb.NewMySQLRepository(dsn)
+		if err != nil {
+			log.Fatal("连接 MySQL 失败：", err)
+		}
+		repo = r
+		log.Printf("数据层：MySQL（开发模式）")
+	} else {
+		dbPath, err := sqliteDBPath()
+		if err != nil {
+			log.Fatal("准备 SQLite 数据库失败：", err)
+		}
+		updateDir, err = appDataDir()
+		if err != nil {
+			log.Fatal("准备数据目录失败：", err)
+		}
+		r, err := kb.NewSQLiteRepository(dbPath)
+		if err != nil {
+			log.Fatal("打开 SQLite 失败：", err)
+		}
+		repo = r
+		log.Printf("数据层：内嵌 SQLite（发布模式）：%s", dbPath)
 	}
 	defer repo.Close() // app.Run() 退出时自动释放
 
-	// 文本模型：沿用能跑通的那组值
-	llmClient := llm.New(llm.Config{
-		BaseURL: "https://api.deepseek.com",
-		APIKey:  os.Getenv("DEEPSEEK_API_KEY"),
-		Model:   "deepseek-v4-flash", // 用你刚才跑通的模型名
-	})
-
-	// 视觉模型：识图用。默认智谱 GLM-4.6V-Flash（长期免费、国内直连、OpenAI 兼容）。
-	// 全走环境变量，想换厂商改这三个值即可，无需改代码。VISION_API_KEY 为空则识图功能不可用。
-	visionBaseURL := os.Getenv("VISION_BASE_URL")
-	if visionBaseURL == "" {
-		visionBaseURL = "https://open.bigmodel.cn/api/paas/v4"
+	// 模型配置：优先读设置面板保存的 config.json，环境变量作为开发期 fallback。
+	// 发布版用户没有环境变量，首次启动 config.json 不存在 → 需在设置面板填 key。
+	savedCfg, cfgErr := loadAPIConfig()
+	if cfgErr != nil {
+		log.Printf("读取模型配置失败：%v", cfgErr)
 	}
-	visionModel := os.Getenv("VISION_MODEL")
+	textKey := savedCfg.TextAPIKey
+	if textKey == "" {
+		textKey = os.Getenv("DEEPSEEK_API_KEY")
+	}
+	visionKey := savedCfg.VisionAPIKey
+	if visionKey == "" {
+		visionKey = os.Getenv("VISION_API_KEY")
+	}
+	textBase := savedCfg.TextBaseURL
+	if textBase == "" {
+		textBase = "https://api.deepseek.com"
+	}
+	textModel := savedCfg.TextModel
+	if textModel == "" {
+		textModel = "deepseek-v4-flash"
+	}
+	visionBase := savedCfg.VisionBaseURL
+	if visionBase == "" {
+		visionBase = "https://open.bigmodel.cn/api/paas/v4"
+	}
+	visionModel := savedCfg.VisionModel
 	if visionModel == "" {
 		visionModel = "glm-4.6v-flash"
 	}
-	var visionClient *llm.Client
-	if os.Getenv("VISION_API_KEY") != "" {
-		visionClient = llm.New(llm.Config{
-			BaseURL: visionBaseURL,
-			APIKey:  os.Getenv("VISION_API_KEY"),
-			Model:   visionModel,
-		})
-		log.Printf("视觉模型已启用：%s (%s)", visionModel, visionBaseURL)
+
+	var llmClient, visionClient *llm.Client
+	if textKey != "" {
+		llmClient = llm.New(llm.Config{BaseURL: textBase, APIKey: textKey, Model: textModel})
+		log.Printf("文本模型已启用：%s (%s)", textModel, textBase)
 	} else {
-		log.Printf("视觉模型未配置（VISION_API_KEY 为空），识图功能不可用；文本问答不受影响")
+		log.Printf("文本模型未配置，请在设置 → 模型配置里填写 API Key")
+	}
+	if visionKey != "" {
+		visionClient = llm.New(llm.Config{BaseURL: visionBase, APIKey: visionKey, Model: visionModel})
+		log.Printf("视觉模型已启用：%s (%s)", visionModel, visionBase)
+	} else {
+		log.Printf("视觉模型未配置，识图功能不可用；文本问答不受影响")
 	}
 
 	assistant := NewAssistantService(repo, llmClient, visionClient)
+	// 发布版启用自动更新检查（开发模式连 MySQL 时不需要）
+	if updateDir != "" {
+		assistant.updater = newUpdateController(updateDir, resolveUpdateURL())
+	}
 
 	// 通过必要的选项创建一个新的 Wails 应用。
 	// 'Name' 和 'Description' 用于应用元数据。
@@ -146,6 +184,7 @@ func main() {
 	assistant.setEmitter(func(name string, data any) {
 		app.Event.Emit(name, data)
 	})
+	assistant.startUpdateChecker()
 
 	// 创建一个 goroutine，每秒发送一次包含当前时间的事件。
 	// 前端可以监听该事件并据此更新界面。
@@ -158,11 +197,11 @@ func main() {
 	}()
 
 	// 运行应用，该调用会一直阻塞直到应用退出。
-	err = app.Run()
+	appErr := app.Run()
 
 	// 如果运行期间发生错误，记录并退出。
-	if err != nil {
-		log.Fatal(err)
+	if appErr != nil {
+		log.Fatal(appErr)
 	}
 }
 
