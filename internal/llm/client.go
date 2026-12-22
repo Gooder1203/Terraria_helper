@@ -93,14 +93,25 @@ type ToolCall struct {
 	} `json:"function"`
 }
 
+// thinkingParam 是 DeepSeek / 智谱支持的关闭思考链参数；
+// 其他严格 OpenAI 兼容平台（如魔搭）不接受未知字段，因此只在对应厂商才发送。
+type thinkingParam struct {
+	Type string `json:"type"`
+}
+
+// supportsThinkingParam 判断当前接口地址是否为认 thinking 字段的厂商。
+func (c *Client) supportsThinkingParam() bool {
+	base := strings.ToLower(c.baseURL)
+	return strings.Contains(base, "deepseek.com") ||
+		strings.Contains(base, "bigmodel.cn") || strings.Contains(base, "z.ai")
+}
+
 type request struct {
-	Model    string    `json:"model"`
-	Messages []Message `json:"messages"`
-	Tools    []Tool    `json:"tools,omitempty"`
-	Thinking struct {
-		Type string `json:"type"`
-	} `json:"thinking"`
-	Stream bool `json:"stream"`
+	Model    string         `json:"model"`
+	Messages []Message      `json:"messages"`
+	Tools    []Tool         `json:"tools,omitempty"`
+	Thinking *thinkingParam `json:"thinking,omitempty"`
+	Stream   bool           `json:"stream"`
 }
 
 type response struct {
@@ -128,8 +139,10 @@ type ChatResult struct {
 // ChatWithTools 带工具清单的话，LLM自己决定调不调
 func (c *Client) ChatWithTools(ctx context.Context, messages []Message, tools []Tool) (ChatResult, error) {
 	body := request{Model: c.model, Messages: messages, Tools: tools}
-	body.Thinking.Type = "disabled" //关思考，省时省钱；要推理改成“enabled”
-	body.Stream = false             //流式下一小步再做
+	if c.supportsThinkingParam() {
+		body.Thinking = &thinkingParam{Type: "disabled"} //关思考，省时省钱；仅对支持的厂商发送
+	}
+	body.Stream = false //流式下一小步再做
 	data, err := json.Marshal(body)
 	if err != nil {
 		return ChatResult{}, err
@@ -202,7 +215,9 @@ type streamChunk struct {
 // 返回 ChatResult 含完整 Content 与 ToolCalls，与 ChatWithTools 完全同构。
 func (c *Client) ChatWithToolsStream(ctx context.Context, messages []Message, tools []Tool, onDelta func(string)) (ChatResult, error) {
 	body := request{Model: c.model, Messages: messages, Tools: tools}
-	body.Thinking.Type = "disabled"
+	if c.supportsThinkingParam() {
+		body.Thinking = &thinkingParam{Type: "disabled"}
+	}
 	body.Stream = true
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -325,17 +340,15 @@ type visionMessage struct {
 }
 
 type visionRequest struct {
-	Model    string          `json:"model"`
+	Model    string         `json:"model"`
 	Messages []visionMessage `json:"messages"`
-	Thinking struct {
-		Type string `json:"type"`
-	} `json:"thinking"`
-	Stream bool `json:"stream"`
+	Thinking *thinkingParam `json:"thinking,omitempty"`
+	Stream   bool           `json:"stream"`
 }
 
 const (
-	visionMaxRetries = 3               // 首次失败后最多重试 3 次
-	visionRetryBase  = 2 * time.Second // 退避基数：第 n 次重试等 n*base（2s/4s/6s）
+	visionMaxRetries = 2                  // 首次失败后最多重试 2 次，避免免费档过载时干等太久
+	visionRetryBase  = 1200 * time.Millisecond // 退避基数：第 n 次重试等 n*base（1.2s/2.4s）
 )
 
 // visionRetriable 判断是否是可重试的临时错误：HTTP 429 / 5xx，或错误体里
@@ -376,7 +389,9 @@ func (c *Client) VisionChat(ctx context.Context, imageBase64, mimeType, prompt s
 			},
 		}},
 	}
-	body.Thinking.Type = "disabled" // 识图不需要思考链，快且省
+	if c.supportsThinkingParam() {
+		body.Thinking = &thinkingParam{Type: "disabled"} // 识图不需要思考链，快且省
+	}
 	body.Stream = false
 
 	data, err := json.Marshal(body)

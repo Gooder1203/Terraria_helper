@@ -11,11 +11,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"Terraria_helper/internal/droprate"
 	_ "github.com/go-sql-driver/mysql"
 )
 
@@ -158,8 +158,8 @@ func main() {
 				skipped++
 				continue
 			}
-			qmin, qmax := parseQuantity(d.Quantity)
-			if _, err := stmt.Exec(npcID, itemID, qmin, qmax, cleanRate(d.Rate),
+			rateText, qmin, qmax, _ := droprate.Compose(d.Rate, d.Quantity)
+			if _, err := stmt.Exec(npcID, itemID, qmin, qmax, rateText,
 				d.Normal, d.Expert, d.Master); err != nil {
 				log.Printf(" [失败]%s->%s：%v", d.NameRaw, d.Item, err)
 				continue
@@ -216,35 +216,5 @@ func fetchDropsBatch(client *http.Client, offset int) ([]cargoDrop, error) {
 	return rows, nil
 }
 
-// parseQuantity 解析"1"/"5-20"/"1-2" → 最小、最大
-func parseQuantity(s string) (int, int) {
-	s = strings.ReplaceAll(s, "–", "-") // en dash 转普通横杠
-	parts := strings.Split(s, "-")
-	min, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
-	if len(parts) > 1 {
-		max, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
-		if max > 0 {
-			return min, max
-		}
-	}
-	if min == 0 {
-		min = 1
-	}
-	return min, min
-}
-
-// cleanRate 去掉 rate 里 HTML 标签，取第一个百分比或分数
-func cleanRate(s string) string {
-	tag := regexp.MustCompile(`<[^>]*>`)
-	s = tag.ReplaceAllString(s, "")
-	link := regexp.MustCompile(`\[\[([^\|]*\|)?([^\]]*)\]\]`)
-	s = link.ReplaceAllString(s, "$2")
-	pct := regexp.MustCompile(`\d+/\d+|\d+(?:\.\d+)?%`)
-	if m := pct.FindString(s); m != "" {
-		return m
-	}
-	if len(s) > 100 {
-		s = s[:100]
-	}
-	return s
-}
+// 掉率与数量解析统一走 internal/droprate.Compose：
+// 既清洗 Wiki 标记，又把「普通 / 专家 / 大师」分难度掉率与数量区间拼进 rate_text。

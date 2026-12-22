@@ -3,8 +3,10 @@ package kb
 import (
 	"context"
 	"database/sql"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "github.com/go-sql-driver/mysql" //空导入：向database/sql注册mysql驱动
 )
@@ -205,6 +207,72 @@ func (r *SQLRepository) FindItemsByExactName(ctx context.Context, name string) (
 		list = append(list, *it)
 	}
 	return list, rows.Err()
+}
+
+// FindItemsMentionedInText 找出正文里出现过名称、且带本地样图的物品，供回答正文逐物品内联小图。
+// 用数据库侧的 INSTR 做子串匹配（SQLite/MySQL 均支持）；长度门槛在 Go 侧按 rune 判断，
+// 避免 MySQL LENGTH 按字节、SQLite LENGTH 按字符的语义差异。返回顺序按名称长度降序，
+// 保证「真断钢剑」优先于「断钢剑」这类短名。
+func (r *SQLRepository) FindItemsMentionedInText(ctx context.Context, text string, limit int) ([]Item, error) {
+	if strings.TrimSpace(text) == "" || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		"SELECT "+itemColumns+" FROM items WHERE COALESCE(image_url,'') <> '' "+
+			"AND (name_zh <> '' AND INSTR(?, name_zh) > 0 OR name <> '' AND INSTR(?, name) > 0)",
+		text, text)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []Item
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		if !mentionableItemName(it.NameZH) && !mentionableItemName(it.Name) {
+			continue
+		}
+		list = append(list, *it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		li := utf8.RuneCountInString(list[i].NameZH)
+		if li == 0 {
+			li = utf8.RuneCountInString(list[i].Name)
+		}
+		lj := utf8.RuneCountInString(list[j].NameZH)
+		if lj == 0 {
+			lj = utf8.RuneCountInString(list[j].Name)
+		}
+		return li > lj
+	})
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list, nil
+}
+
+// mentionableItemName 过滤过短的英文/单字中文名，避免正文里随便一个字母就内联样图。
+func mentionableItemName(name string) bool {
+	s := strings.TrimSpace(name)
+	n := utf8.RuneCountInString(s)
+	if n < 2 {
+		return false
+	}
+	// 纯 ASCII 名称至少 4 个字符，中文名 2 个字即可
+	pureASCII := true
+	for _, r := range s {
+		if r > 127 {
+			pureASCII = false
+			break
+		}
+	}
+	return !pureASCII || n >= 4
 }
 
 // ListItemsForGallery 按来源列出带图片的物品，按游戏内 id 顺序返回，供物品图鉴墙使用。

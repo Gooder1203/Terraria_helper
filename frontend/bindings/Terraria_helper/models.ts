@@ -352,7 +352,21 @@ export interface ItemSourceDrop {
     "Kind": string;
     "QuantityMin": number;
     "QuantityMax": number;
+
+    /**
+     * 当前难度下的掉率文本（用于概率条与展示）
+     */
     "RateText": string;
+
+    /**
+     * 原始完整掉率文本（含分难度与平台说明）
+     */
+    "RateTextFull": string;
+
+    /**
+     * 平台/难度补充说明（如「旧平台 0.5%」）
+     */
+    "RateNote": string;
 
     /**
      * 0..100；无法解析时为 -1（前端不画概率条）
@@ -406,6 +420,16 @@ export interface ItemSourcesView {
     "ModeLabel": string;
 
     /**
+     * 当前难度：normal / expert / master
+     */
+    "Difficulty": string;
+
+    /**
+     * 当前难度中文名
+     */
+    "DifficultyLabel": string;
+
+    /**
      * 普通合成（已按版本过滤、去重）
      */
     "Crafts": ItemSourceRecipe[] | null;
@@ -416,7 +440,7 @@ export interface ItemSourcesView {
     "Shimmers": ItemSourceRecipe[] | null;
 
     /**
-     * 怪物掉落（已按版本过滤）
+     * 怪物掉落（已按版本与难度过滤）
      */
     "Drops": ItemSourceDrop[] | null;
 

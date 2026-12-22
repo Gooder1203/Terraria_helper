@@ -187,6 +187,49 @@ AssistantService.SetPlayMode(playMode)
     })
     .catch(e => console.error('同步游玩版本失败:', e));
 
+// 游玩难度：普通 / 专家 / 大师，影响获取途径卡的掉率档位与获取建议
+const PLAY_DIFFICULTY_STORAGE_KEY = 'terraria-play-difficulty';
+const PLAY_DIFFICULTY_OPTIONS = [
+    { value: 'normal', label: '普通' },
+    { value: 'expert', label: '专家' },
+    { value: 'master', label: '大师' },
+] as const;
+const PLAY_DIFFICULTY_LABELS: Record<string, string> = {
+    normal: '普通', expert: '专家', master: '大师',
+};
+
+function normalizePlayDifficultyValue(raw: string): string {
+    const t = String(raw || '').trim().toLowerCase();
+    return PLAY_DIFFICULTY_LABELS[t] ? t : 'normal';
+}
+
+function playDifficultyLabel(d: string = playDifficulty): string {
+    return PLAY_DIFFICULTY_LABELS[normalizePlayDifficultyValue(d)] || '普通';
+}
+
+let playDifficulty: string = normalizePlayDifficultyValue(localStorage.getItem(PLAY_DIFFICULTY_STORAGE_KEY) || 'normal');
+
+function applyPlayDifficulty(d: string): Promise<string> {
+    playDifficulty = normalizePlayDifficultyValue(d);
+    localStorage.setItem(PLAY_DIFFICULTY_STORAGE_KEY, playDifficulty);
+    return AssistantService.SetPlayDifficulty(playDifficulty)
+        .then(effective => {
+            playDifficulty = normalizePlayDifficultyValue(effective);
+            localStorage.setItem(PLAY_DIFFICULTY_STORAGE_KEY, playDifficulty);
+            return playDifficulty;
+        })
+        .catch(e => {
+            console.error('设置游玩难度失败:', e);
+            return playDifficulty;
+        });
+}
+AssistantService.SetPlayDifficulty(playDifficulty)
+    .then(effective => {
+        playDifficulty = normalizePlayDifficultyValue(effective);
+        localStorage.setItem(PLAY_DIFFICULTY_STORAGE_KEY, playDifficulty);
+    })
+    .catch(e => console.error('同步游玩难度失败:', e));
+
 
 // 加载文字轮换表：1秒换一个
 const LOADING_TEXTS = ['思考ing', '翻翻书ing', '查资料ing', '灵光一闪ing'];
@@ -868,23 +911,33 @@ function buildAnswerEl(text: string, items: ItemCard[], bosses: BossCard[] = [],
     const div = document.createElement('div');
     div.className = 'msg msg-bot';
 
-    type Hit = { index: number; end: number; img: string; url: string; id: number };
+    type Hit = { index: number; end: number; img: string; url: string; id: number; len: number };
     const hits: Hit[] = [];
     for (const it of items) {
         if (!it.ImageURL) continue;
-        const names = [it.NameZH, it.Name].filter(n => !!n);
-        let best = -1, bestName = '';
+        const names = [it.NameZH, it.Name].filter((n): n is string => !!n && n.length >= 2);
         for (const n of names) {
-            const idx = text.indexOf(n);
-            if (idx >= 0 && (best < 0 || idx < best)) { best = idx; bestName = n; }
+            let from = 0;
+            while (true) {
+                const idx = text.indexOf(n, from);
+                if (idx < 0) break;
+                hits.push({ index: idx, end: idx + n.length, img: it.ImageURL, url: it.SourceURL, id: it.ID, len: n.length });
+                from = idx + n.length;
+            }
         }
-        if (best >= 0) hits.push({ index: best, end: best + bestName.length, img: it.ImageURL, url: it.SourceURL, id: it.ID });
     }
-    hits.sort((a, b) => a.index - b.index);
+    // 同一起点优先长名（「真断钢剑」胜过「断钢剑」），再按位置排序并跳过重叠区间
+    hits.sort((a, b) => a.index - b.index || b.len - a.len || b.id - a.id);
+    const picked: Hit[] = [];
+    let lastEnd = 0;
+    for (const h of hits) {
+        if (h.index < lastEnd) continue;
+        picked.push(h);
+        lastEnd = h.end;
+    }
 
     let cursor = 0;
-    for (const h of hits) {
-        if (h.index < cursor) continue;   // 位置重叠就跳过，避免插乱
+    for (const h of picked) {
         div.appendChild(document.createTextNode(text.slice(cursor, h.end)));
         const link = document.createElement('a');
         link.href = h.url;
@@ -3503,6 +3556,9 @@ function buildSourcesCopyText(v: ItemSourcesView): string {
     const lines: string[] = [];
     lines.push(`获取途径：${craftNodeTitle(v)}`);
     lines.push(`游玩版本：${v.ModeLabel || playModeLabel()}（严格按来源过滤）`);
+    if (v.DifficultyLabel || v.Difficulty) {
+        lines.push(`掉落难度：${v.DifficultyLabel || playDifficultyLabel(v.Difficulty)}`);
+    }
     if (v.Type || v.Stage || v.Source) {
         lines.push(`标签：${[v.Type, v.Stage, v.Source].filter(Boolean).join(' · ')}`);
     }
@@ -3530,7 +3586,8 @@ function buildSourcesCopyText(v: ItemSourcesView): string {
             const qty = d.QuantityMax > d.QuantityMin ? `${d.QuantityMin}-${d.QuantityMax}` : `${d.QuantityMin}`;
             const diff = [d.Normal ? '普通' : '', d.Expert ? '专家' : '', d.Master ? '大师' : ''].filter(Boolean).join('/');
             const tags = [d.Kind || '怪物', d.NPCStage].filter(Boolean).join('·');
-            lines.push(`- ${sourceDropName(d)}（${tags}）：数量 ${qty}，掉率 ${d.RateText || '未标注'}${diff ? `（${diff}）` : ''}`);
+            const note = d.RateNote ? `（${d.RateNote}）` : '';
+            lines.push(`- ${sourceDropName(d)}（${tags}）：数量 ${qty}，掉率 ${d.RateText || '未标注'}${diff ? `（适用难度 ${diff}）` : ''}${note}`);
         }
     } else {
         lines.push('【掉落】当前版本没有掉落记录');
@@ -3633,6 +3690,7 @@ function buildSourceDropRow(d: ItemSourceDrop): HTMLDivElement {
     const rateText = document.createElement('span');
     rateText.className = 'source-rate-text';
     rateText.textContent = d.RateText || '掉率未标注';
+    rateText.title = d.RateTextFull || d.RateText || '掉率未标注';
     const rateBar = profileDiv('source-rate-bar');
     const pct = d.RatePercent;
     if (typeof pct === 'number' && pct >= 0) {
@@ -3640,12 +3698,18 @@ function buildSourceDropRow(d: ItemSourceDrop): HTMLDivElement {
         fill.className = 'source-rate-fill ' + (pct >= 50 ? 'high' : pct >= 10 ? 'mid' : 'low');
         fill.style.width = `${Math.max(3, Math.min(100, pct))}%`;
         rateBar.appendChild(fill);
-        rateBar.title = `掉率约 ${pct}%`;
+        rateBar.title = `${playDifficultyLabel()}难度掉率约 ${pct}%`;
     } else {
         rateBar.classList.add('unknown');
         rateBar.title = '掉率文本未包含百分比';
     }
     rateWrap.append(rateText, rateBar);
+    if (d.RateNote) {
+        const noteEl = document.createElement('span');
+        noteEl.className = 'source-rate-note';
+        noteEl.textContent = d.RateNote;
+        rateWrap.appendChild(noteEl);
+    }
     meta.append(qtyEl, rateWrap);
     main.append(top, meta);
     row.append(icon, main);
@@ -3655,7 +3719,7 @@ function buildSourceDropRow(d: ItemSourceDrop): HTMLDivElement {
 function renderSourcesBody(overlay: HTMLDivElement, view: ItemSourcesView) {
     const body = overlay.querySelector('[data-role="sources-body"]') as HTMLDivElement;
     const badge = overlay.querySelector('[data-role="mode-badge"]');
-    if (badge) badge.textContent = `当前游玩版本：${view.ModeLabel || playModeLabel()}`;
+    if (badge) badge.textContent = `当前游玩版本：${view.ModeLabel || playModeLabel()} · 难度：${view.DifficultyLabel || playDifficultyLabel(view.Difficulty)}`;
 
     const targetCard = profileDiv('profile-card sources-target-card');
     const icon = makeProfileIcon(view.ImageURL, craftNodeName(view), 'craft-target-icon');
@@ -3731,7 +3795,8 @@ function renderSourcesBody(overlay: HTMLDivElement, view: ItemSourcesView) {
         const head = profileDiv('profile-card-head');
         const h3 = document.createElement('h3');
         h3.textContent = '怪物掉落';
-        const note = profileDiv('profile-card-note', `共 ${drops.length} 条 · 按阶段与掉率排序 · 概率条按掉率文本解析`);
+        const diffLabel = view.DifficultyLabel || playDifficultyLabel(view.Difficulty);
+        const note = profileDiv('profile-card-note', `共 ${drops.length} 条 · 按阶段与掉率排序 · 已按${diffLabel}难度取档位，旧平台限定已过滤`);
         head.append(h3, note);
         card.appendChild(head);
         const list = profileDiv('source-drop-list');
@@ -3781,6 +3846,11 @@ function openSourcesPanel(itemID: number, restoreScrollTop = 0) {
                     <div class="craft-mode-bar">
                         <span class="craft-tag primary" data-role="mode-badge">当前游玩版本：${playModeLabel()}</span>
                         <span class="craft-mode-hint">严格按来源过滤：只展示当前版本的配方与掉落；切换请在右上角设置 → 游玩版本</span>
+                    </div>
+                    <div class="source-difficulty-bar">
+                        <span class="source-difficulty-label">掉落难度</span>
+                        <div class="source-difficulty-options" data-role="difficulty"></div>
+                        <span class="source-difficulty-hint">切换后掉率与获取建议按该难度取对应档位</span>
                     </div>
                 </div>
                 <div class="profile-body sources-body" data-role="sources-body"></div>
@@ -3833,7 +3903,7 @@ function openSourcesPanel(itemID: number, restoreScrollTop = 0) {
         view = null;
         copyBtn.disabled = true;
         body.replaceChildren(profileDiv('picker-empty', '正在整理获取途径…'));
-        AssistantService.GetItemSources(itemID)
+        AssistantService.GetItemSourcesForDifficulty(itemID, playDifficulty)
             .then(v => {
                 if (closed || mySeq !== seq) return;
                 view = v;
@@ -3859,6 +3929,31 @@ function openSourcesPanel(itemID: number, restoreScrollTop = 0) {
                 body.replaceChildren(box);
             });
     };
+
+    // 难度切换：立即按所选难度重新拉取掉落与获取建议
+    const diffBox = overlay.querySelector('[data-role="difficulty"]') as HTMLDivElement;
+    const diffBtns: HTMLButtonElement[] = [];
+    const refreshDiffBtns = () => {
+        diffBtns.forEach((b, j) =>
+            b.classList.toggle('active', PLAY_DIFFICULTY_OPTIONS[j].value === playDifficulty));
+    };
+    PLAY_DIFFICULTY_OPTIONS.forEach(opt => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'source-difficulty-btn';
+        btn.textContent = opt.label;
+        btn.addEventListener('click', () => {
+            if (playDifficulty === opt.value) return;
+            pendingScrollTop = body.scrollTop;
+            applyPlayDifficulty(opt.value).then(() => {
+                refreshDiffBtns();
+                load();
+            });
+        });
+        diffBtns.push(btn);
+        diffBox.appendChild(btn);
+    });
+    refreshDiffBtns();
 
     (overlay.querySelector('[data-role="back"]') as HTMLButtonElement).addEventListener('click', goBackOneLevel);
     (overlay.querySelector('[data-role="close"]') as HTMLButtonElement).addEventListener('click', () => close());
@@ -3947,6 +4042,12 @@ function openSettings(restoreScrollTop = 0) {
                         <div class="settings-note">默认只勾「灾厄」。可同时勾选多个（如原版+灾厄+法狗），合成树与聊天查询只展示已勾选版本的数据，未勾选版本的配方、材料与同名条目不会混入。至少保留一个；点最后一个已选项不会取消。改了之后重新打开合成树或提问即按新设置。</div>
                     </section>
                     <section class="settings-section">
+                        <h3>游玩难度</h3>
+                        <div class="settings-label">查看掉率时按哪个难度取档位<span class="settings-hint">切换后立即生效</span></div>
+                        <div class="seg-options" data-role="playdifficulty"></div>
+                        <div class="settings-note">选中难度后，获取途径卡与聊天里的掉率会取对应档位（如断裂英雄剑：普通 25%、专家/大师 43.75%）；纯旧平台（前代主机版/3DS版）限定掉落默认不混入。</div>
+                    </section>
+                    <section class="settings-section">
                         <h3>对话记忆</h3>
                         <div class="settings-label settings-label-row">
                             <span>记住最近几轮问答<span class="settings-hint">0 轮表示不带上下文</span></span>
@@ -3998,12 +4099,7 @@ function openSettings(restoreScrollTop = 0) {
                     </section>
                 </div>
                 <div class="settings-footer">
-                    <button class="settings-icon-btn settings-done" data-role="done" title="完成" aria-label="完成">
-                        <svg viewBox="0 0 14 14" aria-hidden="true" fill="none" stroke="currentColor"
-                             stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter">
-                            <path d="M2.5 7.5l3 3 6-6.5"/>
-                        </svg>
-                    </button>
+                    <span class="settings-exit-hint">按 Esc / 返回上一步 / 右上角 × 退出设置</span>
                 </div>
             </div>
         </div>
@@ -4070,6 +4166,25 @@ function openSettings(restoreScrollTop = 0) {
         playModeBox.appendChild(btn);
     });
     refreshPlayModeBtns();
+
+    // 游玩难度：普通 / 专家 / 大师，影响掉率档位与获取建议
+    const playDifficultyBox = overlay.querySelector('[data-role="playdifficulty"]') as HTMLDivElement;
+    const playDifficultyBtns: HTMLButtonElement[] = [];
+    const refreshPlayDifficultyBtns = () => {
+        playDifficultyBtns.forEach((b, j) =>
+            b.classList.toggle('active', PLAY_DIFFICULTY_OPTIONS[j].value === playDifficulty));
+    };
+    PLAY_DIFFICULTY_OPTIONS.forEach(opt => {
+        const btn = document.createElement('button');
+        btn.className = 'seg-btn';
+        btn.textContent = opt.label;
+        btn.addEventListener('click', () => {
+            applyPlayDifficulty(opt.value).then(refreshPlayDifficultyBtns);
+        });
+        playDifficultyBtns.push(btn);
+        playDifficultyBox.appendChild(btn);
+    });
+    refreshPlayDifficultyBtns();
 
     // 对话记忆轮数
     const historyBox = overlay.querySelector('[data-role="history"]') as HTMLDivElement;
@@ -4246,12 +4361,10 @@ function openSettings(restoreScrollTop = 0) {
         }
     };
 
+    // 设置面板只允许 Esc / 返回上一步 / 右上角 × 退出；
+    // 移除遮罩点击关闭与底部「完成」按钮，避免误点空白导致设置突然关闭。
     (overlay.querySelector('[data-role="back"]') as HTMLButtonElement).addEventListener('click', goBackOneLevel);
     (overlay.querySelector('[data-role="close"]') as HTMLButtonElement).addEventListener('click', () => close());
-    (overlay.querySelector('[data-role="done"]') as HTMLButtonElement).addEventListener('click', () => close());
-    overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) close();
-    });
     document.addEventListener('keydown', onKey);
 
     document.body.appendChild(overlay);
@@ -4261,7 +4374,7 @@ function openSettings(restoreScrollTop = 0) {
         const scrollBody = overlay.querySelector('.settings-body') as HTMLElement | null;
         if (scrollBody) scrollBody.scrollTop = restoreScrollTop;
     }
-    (overlay.querySelector('[data-role="done"]') as HTMLButtonElement).focus();
+    (overlay.querySelector('[data-role="close"]') as HTMLButtonElement).focus();
 }
 
 settingsBtn.addEventListener('click', () => openSettings());

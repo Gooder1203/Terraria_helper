@@ -14,3 +14,4 @@ frontend/node_modules
 # 编译产物（项目根目录散落的 exe 与 Wails 生成的 syso）
 *.exe
 *.syso
+*.bak

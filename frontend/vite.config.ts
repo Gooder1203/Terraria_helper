@@ -9,4 +9,9 @@ export default defineConfig({
     strictPort: true,
   },
   plugins: [wails("./bindings")],
+  // 不自动清空 dist：避免上万张小图触发系统安全删除代理逐个移入回收站而超时；
+  // 每次构建直接覆盖 index.html 与资源，旧产物不影响运行。
+  build: {
+    emptyOutDir: false,
+  },
 });

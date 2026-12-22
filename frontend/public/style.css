@@ -1175,8 +1175,15 @@ body {
 .settings-footer {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     padding: calc(10px * var(--scale)) calc(16px * var(--scale)) calc(12px * var(--scale));
     border-top: 1px dashed var(--gold-dark);
+}
+
+.settings-exit-hint {
+    font-size: calc(11px * var(--scale));
+    color: var(--muted);
+    letter-spacing: 0.02em;
 }
 
 /* 查看历史对话（只读）时消息区顶部的提示条 */
@@ -2505,6 +2512,52 @@ body {
 .sources-toolbar {
     padding: calc(10px * var(--scale)) calc(16px * var(--scale));
     border-bottom: 1px dashed var(--gold-dark);
+}
+.source-difficulty-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(6px * var(--scale)) calc(10px * var(--scale));
+    margin-top: calc(8px * var(--scale));
+}
+.source-difficulty-label {
+    color: #6d5328;
+    font-size: calc(11px * var(--scale));
+    font-weight: bold;
+}
+.source-difficulty-options {
+    display: inline-flex;
+    gap: calc(4px * var(--scale));
+}
+.source-difficulty-btn {
+    padding: calc(3px * var(--scale)) calc(10px * var(--scale));
+    background: rgba(42, 28, 16, .08);
+    color: var(--ink);
+    border: 2px solid transparent;
+    border-radius: calc(7px * var(--scale));
+    font-family: inherit;
+    font-size: calc(10.5px * var(--scale));
+    cursor: pointer;
+    --wails-draggable: no-drag;
+}
+.source-difficulty-btn:hover { background: rgba(42, 28, 16, .16); }
+.source-difficulty-btn.active {
+    background: var(--wood-dark);
+    color: var(--gold);
+    border-color: var(--gold-dark);
+}
+.source-difficulty-hint {
+    color: #8a6f3d;
+    font-size: calc(10px * var(--scale));
+}
+.source-rate-note {
+    color: #7a5c2e;
+    font-size: calc(9.5px * var(--scale));
+    background: rgba(42, 28, 16, .07);
+    border: 1px solid var(--gold-dark);
+    border-radius: calc(4px * var(--scale));
+    padding: 0 calc(5px * var(--scale));
+    line-height: 1.5;
 }
 .sources-body {
     min-height: calc(220px * var(--scale));

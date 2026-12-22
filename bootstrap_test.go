@@ -99,3 +99,82 @@ func TestPendingUpdateBeforeBootstrap(t *testing.T) {
 		t.Fatal("pending.db 未清理")
 	}
 }
+
+func TestCompareDBVersion(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"2026-12-22.2", "2026-12-22", 1},
+		{"2026-12-22.2", "2026-12-22.1", 1},
+		{"2026-12-22", "2026-12-22.2", -1},
+		{"2026-12-23", "2026-12-22.9", 1},
+		{"2026-12-22.2", "2026-12-22.2", 0},
+		{"2026-12-22.2", "", 1},
+	}
+	for _, c := range cases {
+		if got := compareDBVersion(c.a, c.b); got != c.want {
+			t.Errorf("compareDBVersion(%q,%q)=%d, want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// 验证换 exe 后：内嵌库版本更高时自动备份替换；本地库更高时不回退。
+func TestEmbeddedDBAutoUpgrade(t *testing.T) {
+	tmp := t.TempDir()
+	os.Setenv("APPDATA", tmp)
+	defer os.Unsetenv("APPDATA")
+
+	dir := filepath.Join(tmp, "Terraria_helper")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "terraria.db")
+	writeLocalWithVersion := func(ver string) {
+		if err := os.WriteFile(dbPath, embeddedDB, 0644); err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE meta SET value=? WHERE key='data_version'`, ver); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+
+	writeLocalWithVersion("2026-01-01")
+	got, err := sqliteDBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != dbPath {
+		t.Fatalf("路径不符：%s", got)
+	}
+	meta, err := readDBMeta(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embTmp := filepath.Join(t.TempDir(), "embedded.db")
+	if err := os.WriteFile(embTmp, embeddedDB, 0644); err != nil {
+		t.Fatal(err)
+	}
+	embMeta, _ := readDBMeta(embTmp)
+	if meta["data_version"] != embMeta["data_version"] {
+		t.Fatalf("内嵌库未替换本地旧库：本地=%s，内嵌=%s", meta["data_version"], embMeta["data_version"])
+	}
+	if _, err := os.Stat(filepath.Join(dir, "terraria.db.bak")); err != nil {
+		t.Fatalf("旧库未备份：%v", err)
+	}
+
+	// 本地库更高（模拟热更新装了新包），不应被内嵌库回退
+	writeLocalWithVersion("2099-01-01")
+	if _, err := sqliteDBPath(); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ = readDBMeta(dbPath)
+	if meta["data_version"] != "2099-01-01" {
+		t.Fatalf("本地高版本库被回退：%s", meta["data_version"])
+	}
+}

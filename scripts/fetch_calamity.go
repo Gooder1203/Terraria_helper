@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"Terraria_helper/internal/droprate"
 	_ "github.com/go-sql-driver/mysql"
 )
 
@@ -77,11 +78,6 @@ type ingredient struct {
 
 var (
 	wikiLinkRe = regexp.MustCompile(`\[\[([^\]\|#]+)`)          // [[Red Devil]] → Red Devil；跳过 | 别名和 # 锚点
-	htmlTagRe  = regexp.MustCompile(`<[^>]*>`)                  // 去 HTML 标签
-	entityRe   = regexp.MustCompile(`&#\d+;|&[a-z]+;`)          // 去 &#32; 之类实体
-	quoteRe    = regexp.MustCompile(`'{2,}`)                    // 去 ''' 粗体标记
-	percentRe  = regexp.MustCompile(`\d+(?:\.\d+)?%|\d+/\d+`)   // 取第一个百分比或分数
-	numberRe   = regexp.MustCompile(`[0-9][0-9,]*`)             // 纯数字兜底
 )
 
 func main() {
@@ -368,7 +364,7 @@ func insertDrops(db *sql.DB, drops []cargoCalamityDrop, byItem map[string]int64,
 	}
 	stmt, err := db.Prepare(`INSERT INTO drops
 		(source,npc_id,item_id,quantity_min,quantity_max,rate_text,normal,expert,master)
-		VALUES ('calamity',?,?,?,?,?,0,0,0)`)
+		VALUES ('calamity',?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		log.Fatal("准备 drops INSERT 失败：", err)
 	}
@@ -391,8 +387,9 @@ func insertDrops(db *sql.DB, drops []cargoCalamityDrop, byItem map[string]int64,
 			skipped++
 			continue
 		}
-		qmin, qmax := parseCalamityAmount(d.Amount)
-		if _, err := stmt.Exec(npcID, itemID, qmin, qmax, cleanCalamityRate(d.Chance)); err != nil {
+		rateText, qmin, qmax, mask := droprate.Compose(d.Chance, d.Amount)
+		n, e, m := mask&1, (mask>>1)&1, (mask>>2)&1
+		if _, err := stmt.Exec(npcID, itemID, qmin, qmax, rateText, n, e, m); err != nil {
 			log.Printf("  [掉落失败] %s -> %s：%v", npcName, d.Item, err)
 			continue
 		}
@@ -432,21 +429,6 @@ func cleanNPCName(s string) string {
 	return name
 }
 
-// cleanCalamityRate：8.33%&#32;/&#32;'''<abbr...>14.29%</abbr>''' → 8.33%
-// 改名避免与 fetch_drops.go 的 cleanRate 冲突（两者同为 package main）
-func cleanCalamityRate(s string) string {
-	s = entityRe.ReplaceAllString(s, " ")
-	s = htmlTagRe.ReplaceAllString(s, "")
-	s = quoteRe.ReplaceAllString(s, "")
-	if m := percentRe.FindString(s); m != "" {
-		return m
-	}
-	if len(s) > 100 {
-		s = s[:100]
-	}
-	return s
-}
-
 // parseIngs：‡Blood Orb‡5^‡Bottled Water‡1 → [{Blood Orb,5},{Bottled Water,1}]
 // 灾厄分隔符是 ‡ (U+2021)，跟原版 ¦ 不同，别复用原版函数。
 func parseIngs(s string) []ingredient {
@@ -469,25 +451,6 @@ func parseIngs(s string) []ingredient {
 // cleanStation："Alchemy Table only" → "Alchemy Table"
 func cleanStation(s string) string {
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), " only"))
-}
-
-// parseCalamityAmount：灾厄 Amount 多为 "1"，也兼容 "1-2"/"5–20"
-func parseCalamityAmount(s string) (int, int) {
-	s = strings.ReplaceAll(s, "–", "-")
-	parts := strings.Split(s, "-")
-	min, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
-	if len(parts) > 1 {
-		if max, _ := strconv.Atoi(strings.TrimSpace(parts[1])); max > 0 {
-			if min == 0 {
-				min = 1
-			}
-			return min, max
-		}
-	}
-	if min == 0 {
-		min = 1
-	}
-	return min, min
 }
 
 // isRealPage 过滤掉真正的噪声行：Module:xxx 模块页 + result 为空的行。

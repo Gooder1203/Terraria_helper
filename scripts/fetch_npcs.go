@@ -68,7 +68,7 @@ func main() {
 		VALUES ('vanilla',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON DUPLICATE KEY UPDATE name=VALUES(name),
 		name_zh = VALUES(name_zh),
-		type = VALUES(type), environment = VALUES(environment),
+		type = VALUES(type), environment = VALUES(environment), stage = VALUES(stage),
 		life = VALUES(life), defense = VALUES(defense), damage = VALUES(damage),
 		life_expert = VALUES(life_expert), life_master = VALUES(life_master),
 		defense_expert = VALUES(defense_expert), defense_master = VALUES(defense_master),
@@ -79,6 +79,11 @@ func main() {
 	defer stmt.Close()
 
 	client := &http.Client{Timeout: 30 * time.Second}
+	// 阶段不能写死：从中文 Wiki 页面分类判定「困难模式独有 NPC」
+	hardmode, err := fetchHardmodeTitles(client)
+	if err != nil {
+		log.Printf(" [警告] 获取 NPC 阶段分类失败，将全部按困难模式前处理：%v", err)
+	}
 	inserted, skipped := 0, 0
 	for offset := 0; ; offset += npcsLimit {
 		batch, err := fetchNPCBatch(client, offset)
@@ -97,7 +102,11 @@ func main() {
 			l := cleanStats(n.Life)
 			d := cleanStats(n.Defense)
 			a := cleanStats(n.Damage)
-			if _, err := stmt.Exec(n.NpcID, n.NameRaw, n.NameZH, n.Type, n.Environment, "pre-hardmode", sourceURL,
+			stage := "pre-hardmode"
+			if hardmode[strings.TrimSpace(n.NameZH)] {
+				stage = "hardmode"
+			}
+			if _, err := stmt.Exec(n.NpcID, n.NameRaw, n.NameZH, n.Type, n.Environment, stage, sourceURL,
 				l[0], d[0], a[0], l[1], l[2], d[1], d[2], a[1], a[2]); err != nil {
 				log.Printf(" [失败] %s: %v", n.NameRaw, err)
 				continue
@@ -211,4 +220,111 @@ func cleanStats(s string) [3]int {
 		}
 	}
 	return out
+}
+
+// fetchHardmodeTitles 从中文 Wiki 分类「Category:困难模式独有 NPC」取全部困难模式页面名。
+// 注意 MediaWiki 分类接口可能返回 clcontinue，必须翻完分页，否则部分页面会被截断漏判。
+func fetchHardmodeTitles(client *http.Client) (map[string]bool, error) {
+	type npcPage struct {
+		Title      string `json:"title"`
+		Categories []struct {
+			Title string `json:"title"`
+		} `json:"categories"`
+	}
+	type catResp struct {
+		Query struct {
+			Pages map[string]npcPage `json:"pages"`
+		} `json:"query"`
+		Continue struct {
+			CategoriesContinue string `json:"clcontinue"`
+		} `json:"continue"`
+	}
+
+	var names []string
+	seen := map[string]bool{}
+	for offset := 0; ; offset += 500 {
+		q := url.Values{}
+		q.Set("action", "cargoquery")
+		q.Set("tables", "NPCs")
+		q.Set("fields", "NPCs._pageName")
+		q.Set("limit", "500")
+		q.Set("offset", strconv.Itoa(offset))
+		q.Set("format", "json")
+		req, _ := http.NewRequest("GET", npcsAPIURL+"?"+q.Encode(), nil)
+		req.Header.Set("User-Agent", npcsUserAgent)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		var payload struct {
+			CargoQuery []struct {
+				Title struct{ PageName string `json:"_pageName"` } `json:"title"`
+			} `json:"cargoquery"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if len(payload.CargoQuery) == 0 {
+			break
+		}
+		for _, r := range payload.CargoQuery {
+			n := strings.TrimSpace(r.Title.PageName)
+			if n != "" && !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	hardmode := make(map[string]bool)
+	for i := 0; i < len(names); i += 20 {
+		end := i + 20
+		if end > len(names) {
+			end = len(names)
+		}
+		batch := names[i:end]
+		clContinue := ""
+		for {
+			q := url.Values{}
+			q.Set("action", "query")
+			q.Set("prop", "categories")
+			q.Set("cllimit", "max")
+			q.Set("redirects", "1")
+			q.Set("format", "json")
+			q.Set("titles", strings.Join(batch, "|"))
+			if clContinue != "" {
+				q.Set("clcontinue", clContinue)
+			}
+			req, _ := http.NewRequest("GET", npcsAPIURL+"?"+q.Encode(), nil)
+			req.Header.Set("User-Agent", npcsUserAgent)
+			resp, err := client.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			var parsed catResp
+			err = json.NewDecoder(resp.Body).Decode(&parsed)
+			resp.Body.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range parsed.Query.Pages {
+				for _, c := range p.Categories {
+					if c.Title == "Category:困难模式独有 NPC" {
+						hardmode[p.Title] = true
+						break
+					}
+				}
+			}
+			if parsed.Continue.CategoriesContinue == "" {
+				break
+			}
+			clContinue = parsed.Continue.CategoriesContinue
+			time.Sleep(150 * time.Millisecond)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return hardmode, nil
 }

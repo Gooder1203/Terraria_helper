@@ -11,6 +11,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	_ "modernc.org/sqlite"
 
@@ -48,19 +50,28 @@ func appDataDir() (string, error) {
 }
 
 // sqliteDBPath 返回 %APPDATA%/Terraria_helper/terraria.db 的可写路径。
-// 启动时先安装已下载好的待装更新，再首次解压内嵌 db；已有 db 不覆盖。
+// 启动时先安装已下载好的待装更新，再按需解压/升级内嵌 db：
+// 首次运行解压内嵌库；已有本地库时，若内嵌库版本更高（或同版本内容有更新）则先备份再替换，
+// 保证「换 exe 即全部更新」；user.db / config.json / history.json 完全不受影响。
 func sqliteDBPath() (string, error) {
 	dir, err := appDataDir()
 	if err != nil {
 		return "", err
 	}
+	_, pendingStatErr := os.Stat(filepath.Join(dir, "pending.db"))
+	hadPending := pendingStatErr == nil
 	if err := applyPendingDBUpdate(dir); err != nil {
 		// 更新包损坏时不阻断启动，继续用旧库
 		log.Printf("待安装数据更新失败，继续使用现有数据库：%v", err)
 	}
 	dbPath := filepath.Join(dir, "terraria.db")
 	if _, err := os.Stat(dbPath); err == nil {
-		// 已存在：不覆盖，直接用
+		// 刚安装完待装更新时尊重用户选择，不在同一次启动里用内嵌库覆盖它
+		if !hadPending {
+			if err := upgradeEmbeddedDB(dir, dbPath); err != nil {
+				log.Printf("内嵌数据库自动升级跳过，继续使用现有数据库：%v", err)
+			}
+		}
 		return dbPath, nil
 	} else if !os.IsNotExist(err) {
 		return "", err
@@ -75,6 +86,95 @@ func sqliteDBPath() (string, error) {
 	}
 	log.Printf("首次运行：已解压内嵌数据库到 %s (%d 字节)", dbPath, len(embeddedDB))
 	return dbPath, nil
+}
+
+// upgradeEmbeddedDB 在 exe 内嵌 db 比本地 db 更新时自动备份替换本地库。
+// 本地库被热更新到更高版本时不回退；本地文件不是有效知识库时也不擅自覆盖。
+func upgradeEmbeddedDB(dir, dbPath string) error {
+	localSum, err := sha256File(dbPath)
+	if err != nil {
+		return err
+	}
+	embSum := sha256.Sum256(embeddedDB)
+	if strings.EqualFold(localSum, hex.EncodeToString(embSum[:])) {
+		return nil // 内容一致，无需替换
+	}
+	if err := kb.EnsureSQLiteSchema(dbPath); err != nil {
+		return fmt.Errorf("本地数据库不是有效知识库，跳过自动升级：%w", err)
+	}
+	localMeta, err := readDBMeta(dbPath)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "terraria.db.embedded.tmp")
+	if err := os.WriteFile(tmp, embeddedDB, 0644); err != nil {
+		return fmt.Errorf("写入内嵌数据库副本失败：%w", err)
+	}
+	defer os.Remove(tmp)
+	embMeta, err := readDBMeta(tmp)
+	if err != nil {
+		return err
+	}
+	cmp := compareDBVersion(embMeta["data_version"], localMeta["data_version"])
+	if cmp < 0 {
+		return nil // 本地版本更高（例如刚装过热更新），不回退
+	}
+	if cmp == 0 && embMeta["data_version"] == "" {
+		return nil // 双方都没有版本信息，不擅自替换
+	}
+	bakPath := filepath.Join(dir, "terraria.db.bak")
+	os.Remove(bakPath) // Windows 上目标已存在时 rename 会失败
+	if err := os.Rename(dbPath, bakPath); err != nil {
+		return fmt.Errorf("备份现有数据库失败：%w", err)
+	}
+	if err := os.Rename(tmp, dbPath); err != nil {
+		os.Rename(bakPath, dbPath)
+		return fmt.Errorf("替换数据库失败：%w", err)
+	}
+	log.Printf("内嵌数据库已自动升级：%s → %s（旧库备份为 terraria.db.bak）",
+		localMeta["data_version"], embMeta["data_version"])
+	return nil
+}
+
+// compareDBVersion 比较形如 2026-12-22.2 的版本号，返回 -1/0/1。
+func compareDBVersion(a, b string) int {
+	if a == "" {
+		a = "0"
+	}
+	if b == "" {
+		b = "0"
+	}
+	split := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return r == '.' || r == '-' })
+	}
+	pa, pb := split(a), split(b)
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var sa, sb string
+		if i < len(pa) {
+			sa = pa[i]
+		}
+		if i < len(pb) {
+			sb = pb[i]
+		}
+		na, ea := strconv.Atoi(sa)
+		nb, eb := strconv.Atoi(sb)
+		if ea == nil && eb == nil {
+			if na < nb {
+				return -1
+			}
+			if na > nb {
+				return 1
+			}
+			continue
+		}
+		if sa < sb {
+			return -1
+		}
+		if sa > sb {
+			return 1
+		}
+	}
+	return 0
 }
 
 // readDBMeta 读取 SQLite 知识库 meta 表（data_version / app_version / build_date）。

@@ -144,3 +144,46 @@ func TestMigrateFreshKnowledgeDB(t *testing.T) {
 		t.Fatalf("迁移标记未写入：v=%q err=%v", v, err)
 	}
 }
+
+// 验证回答正文反查物品名：只收带图、名称足够长的条目，长名优先。
+func TestFindItemsMentionedInText(t *testing.T) {
+	dir := t.TempDir()
+	db := openTestSQLite(t, filepath.Join(dir, "terraria.db"),
+		`CREATE TABLE items (id INTEGER PRIMARY KEY, source TEXT, source_id TEXT, name TEXT, name_zh TEXT,
+			type TEXT, stage TEXT, description TEXT, image_url TEXT, source_url TEXT,
+			damage INTEGER, defense INTEGER, rare INTEGER, sell INTEGER,
+			crit INTEGER, knockback INTEGER, use_time INTEGER, damage_type TEXT)`,
+		`INSERT INTO items(id,source,source_id,name,name_zh,type,stage,description,image_url,source_url,
+			damage,defense,rare,sell,crit,knockback,use_time,damage_type) VALUES
+			(1,'vanilla','1','Broken Hero Sword','断裂英雄剑','','','','/images/a.png','',0,0,0,0,0,0,0,''),
+			(2,'vanilla','2','Terra Blade','泰拉刃','','','','/images/b.png','',0,0,0,0,0,0,0,''),
+			(3,'vanilla','3','True Nights Edge','真永夜刃','','','','/images/c.png','',0,0,0,0,0,0,0,''),
+			(4,'vanilla','4','No Image','无图物品','','','','','',0,0,0,0,0,0,0,''),
+			(5,'vanilla','5','of','的','','','','','',0,0,0,0,0,0,0,''),
+			(6,'vanilla','6','Gel','凝胶','','','','/images/g.png','',0,0,0,0,0,0,0,'')`,
+	)
+	defer db.Close()
+	repo := &SQLRepository{db: db}
+	ctx := context.Background()
+
+	text := "泰拉刃需要真永夜刃和断裂英雄剑合成，用到凝胶和 的 字。"
+	got, err := repo.FindItemsMentionedInText(ctx, text, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"断裂英雄剑", "真永夜刃", "泰拉刃", "凝胶"}
+	if len(got) != len(want) {
+		t.Fatalf("命中数量不符：got=%v want=%v", got, want)
+	}
+	for i, name := range want {
+		if got[i].NameZH != name {
+			t.Fatalf("第 %d 项不符：got=%q want=%q", i, got[i].NameZH, name)
+		}
+	}
+	if got, err := repo.FindItemsMentionedInText(ctx, text, 2); err != nil || len(got) != 2 {
+		t.Fatalf("limit 未生效：len=%d err=%v", len(got), err)
+	}
+	if got, err := repo.FindItemsMentionedInText(ctx, "  ", 20); err != nil || len(got) != 0 {
+		t.Fatalf("空正文应返回空：len=%d err=%v", len(got), err)
+	}
+}

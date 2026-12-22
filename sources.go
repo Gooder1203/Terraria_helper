@@ -6,11 +6,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
+	"Terraria_helper/internal/droprate"
 	"Terraria_helper/internal/kb"
 	"Terraria_helper/scripts/cnlocalize"
 )
@@ -36,7 +35,9 @@ type ItemSourceDrop struct {
 	Kind         string // 首领 / 怪物
 	QuantityMin  int
 	QuantityMax  int
-	RateText     string
+	RateText     string  // 当前难度下的掉率文本（用于概率条与展示）
+	RateTextFull string  // 原始完整掉率文本（含分难度与平台说明）
+	RateNote     string  // 平台/难度补充说明（如「旧平台 0.5%」）
 	RatePercent  float64 // 0..100；无法解析时为 -1（前端不画概率条）
 	Normal       bool
 	Expert       bool
@@ -45,32 +46,40 @@ type ItemSourceDrop struct {
 
 // ItemSourcesView 获取途径接口返回：物品摘要 + 各类来源 + 获取建议。
 type ItemSourcesView struct {
-	ID        int
-	NameZH    string
-	Name      string
-	ImageURL  string
-	Type      string
-	Stage     string
-	Source    string // 原版 / 灾厄
-	SourceURL string // Wiki 链接
-	Mode      string // 当前游玩版本
-	ModeLabel string
-	Crafts    []ItemSourceRecipe // 普通合成（已按版本过滤、去重）
-	Shimmers  []ItemSourceRecipe // 微光嬗变（已按版本过滤、去重）
-	Drops     []ItemSourceDrop   // 怪物掉落（已按版本过滤）
-	Advice    string             // 一句获取建议（中文）
+	ID              int
+	NameZH          string
+	Name            string
+	ImageURL        string
+	Type            string
+	Stage           string
+	Source          string // 原版 / 灾厄
+	SourceURL       string // Wiki 链接
+	Mode            string // 当前游玩版本
+	ModeLabel       string
+	Difficulty      string // 当前难度：normal / expert / master
+	DifficultyLabel string // 当前难度中文名
+	Crafts          []ItemSourceRecipe // 普通合成（已按版本过滤、去重）
+	Shimmers        []ItemSourceRecipe // 微光嬗变（已按版本过滤、去重）
+	Drops           []ItemSourceDrop   // 怪物掉落（已按版本与难度过滤）
+	Advice          string             // 一句获取建议（中文）
 }
 
-// GetItemSources 查询某物品在当前游玩版本下的获取途径（Wails 绑定，前端获取途径卡调用）。
+// GetItemSources 查询某物品在当前游玩版本与难度下的获取途径（Wails 绑定，前端获取途径卡调用）。
 func (a *AssistantService) GetItemSources(itemID int) (ItemSourcesView, error) {
-	return a.buildItemSources(context.Background(), itemID, a.GetPlayMode())
+	return a.GetItemSourcesForDifficulty(itemID, a.GetPlayDifficulty())
 }
 
-func (a *AssistantService) buildItemSources(ctx context.Context, itemID int, mode string) (ItemSourcesView, error) {
+// GetItemSourcesForDifficulty 按指定难度查询获取途径，供难度切换时即时刷新。
+func (a *AssistantService) GetItemSourcesForDifficulty(itemID int, difficulty string) (ItemSourcesView, error) {
+	return a.buildItemSources(context.Background(), itemID, a.GetPlayMode(), difficulty)
+}
+
+func (a *AssistantService) buildItemSources(ctx context.Context, itemID int, mode, difficulty string) (ItemSourcesView, error) {
 	if itemID <= 0 {
 		return ItemSourcesView{}, fmt.Errorf("物品不存在")
 	}
 	mode = normalizePlayMode(mode)
+	difficulty = normalizePlayDifficulty(difficulty)
 	it, err := a.repo.FindItemByID(ctx, itemID)
 	if err != nil || it == nil || it.ID == 0 {
 		return ItemSourcesView{}, fmt.Errorf("没有找到该物品")
@@ -88,8 +97,10 @@ func (a *AssistantService) buildItemSources(ctx context.Context, itemID int, mod
 		Stage:     cnlocalize.LocalizeStage(it.Stage),
 		Source:    craftSourceLabel(it.Source),
 		SourceURL: it.SourceURL,
-		Mode:      mode,
-		ModeLabel: playModeLabel(mode),
+		Mode:            mode,
+		ModeLabel:       playModeLabel(mode),
+		Difficulty:      difficulty,
+		DifficultyLabel: droprate.DifficultyLabel(difficulty),
 	}
 
 	// 合成 / 微光嬗变：严格按来源过滤，去重后拆成普通合成和微光嬗变两组
@@ -125,16 +136,23 @@ func (a *AssistantService) buildItemSources(ctx context.Context, itemID int, mod
 			}
 			seen[key] = true
 
+			// 按当前难度挑对应档位；纯旧平台（前代主机版/3DS版）限定条目直接过滤
+			rateText, rateFull, rateNote := droprate.Select(d.RateText, difficulty)
+			if rateText == "" {
+				continue
+			}
 			drop := ItemSourceDrop{
-				NPCID:       d.NPCID,
-				QuantityMin: d.QuantityMin,
-				QuantityMax: d.QuantityMax,
-				RateText:    strings.TrimSpace(d.RateText),
-				RatePercent: parseRatePercent(d.RateText),
-				Normal:      d.Normal,
-				Expert:      d.Expert,
-				Master:      d.Master,
-				Kind:        "怪物",
+				NPCID:        d.NPCID,
+				QuantityMin:  d.QuantityMin,
+				QuantityMax:  d.QuantityMax,
+				RateText:     rateText,
+				RateTextFull: rateFull,
+				RateNote:     rateNote,
+				RatePercent:  droprate.Percent(rateText),
+				Normal:       d.Normal,
+				Expert:       d.Expert,
+				Master:       d.Master,
+				Kind:         "怪物",
 			}
 			npc, ok := npcCache[d.NPCID]
 			if !ok {
@@ -199,25 +217,9 @@ func (a *AssistantService) sourceRecipeFrom(ctx context.Context, rc kb.Recipe) I
 	return rec
 }
 
-var ratePercentRe = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*%`)
-
 // parseRatePercent 从掉率文本里解析百分比数值（用于前端概率条）；解析不到返回 -1。
 func parseRatePercent(text string) float64 {
-	m := ratePercentRe.FindStringSubmatch(text)
-	if len(m) < 2 {
-		return -1
-	}
-	v, err := strconv.ParseFloat(m[1], 64)
-	if err != nil {
-		return -1
-	}
-	if v < 0 {
-		v = 0
-	}
-	if v > 100 {
-		v = 100
-	}
-	return v
+	return droprate.Percent(text)
 }
 
 func sourceStageRank(stage string) int {
@@ -282,7 +284,11 @@ func buildSourcesAdvice(v ItemSourcesView) string {
 		return "只能通过微光嬗变转化获得（不属于普通合成，不参与合成树）"
 	}
 	if best, ok := bestSourceDrop(v.Drops); ok {
-		msg := fmt.Sprintf("主要靠掉落：推荐刷%s（%s）", sourceDropNPCName(best), sourceDropRateLabel(best))
+		diffTag := ""
+		if v.DifficultyLabel != "" {
+			diffTag = "（" + v.DifficultyLabel + "难度）"
+		}
+		msg := fmt.Sprintf("主要靠掉落%s：推荐刷%s（%s）", diffTag, sourceDropNPCName(best), sourceDropRateLabel(best))
 		if len(v.Drops) > 1 {
 			msg += fmt.Sprintf("，共 %d 条掉落来源", len(v.Drops))
 		}
@@ -292,16 +298,23 @@ func buildSourcesAdvice(v ItemSourcesView) string {
 }
 
 func sourceDropRateLabel(d ItemSourceDrop) string {
-	if strings.TrimSpace(d.RateText) != "" {
-		return d.RateText
+	label := strings.TrimSpace(d.RateText)
+	if label == "" {
+		label = "掉率未标注"
 	}
-	return "掉率未标注"
+	if note := strings.TrimSpace(d.RateNote); note != "" {
+		label += "（" + note + "）"
+	}
+	return label
 }
 
 // formatItemSourcesText 把获取途径缩成给 LLM 看的纯文本（全中文，不含内部 ID）。
 func formatItemSourcesText(v ItemSourcesView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "当前游玩版本：%s（严格按来源过滤）\n", v.ModeLabel)
+	if v.DifficultyLabel != "" {
+		fmt.Fprintf(&b, "当前难度：%s（掉率已按该难度取对应档位，旧平台限定已过滤）\n", v.DifficultyLabel)
+	}
 	fmt.Fprintf(&b, "物品：%s\n", v.NameZH)
 	meta := make([]string, 0, 3)
 	if v.Type != "" {

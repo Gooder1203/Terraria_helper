@@ -17,6 +17,9 @@ type Repository interface {
 	//FindItemsByExactName 按英文名或中文名精确匹配物品（识图识别到物品名后核对资料库）
 	FindItemsByExactName(ctx context.Context, name string) ([]Item, error)
 
+	//FindItemsMentionedInText 找出一段正文里提到过名称且带样图的物品，供回答正文内联小图
+	FindItemsMentionedInText(ctx context.Context, text string, limit int) ([]Item, error)
+
 	//ListItemsForGallery 按来源（vanilla/calamity）列出带图片的物品，供物品图鉴墙筛选浏览
 	ListItemsForGallery(ctx context.Context, source string) ([]Item, error)
 

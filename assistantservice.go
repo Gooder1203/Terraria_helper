@@ -1,6 +1,7 @@
 package main
 
 import (
+	"Terraria_helper/internal/droprate"
 	"Terraria_helper/internal/kb"
 	"Terraria_helper/internal/llm"
 	"Terraria_helper/scripts/cnlocalize"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ItemCard 物品卡片：前端展示用的精简信息
@@ -230,11 +232,12 @@ type AssistantService struct {
 	llmClient    *llm.Client
 	visionClient *llm.Client // 视觉模型客户端（识图用），nil=未配置，识图功能不可用
 
-	mu               sync.Mutex               // 保护 history、maxHistoryRounds、answerLanguage、playMode 的并发读写
+	mu               sync.Mutex               // 保护 history、maxHistoryRounds、answerLanguage、playMode、playDifficulty 的并发读写
 	history          []llm.Message            // 对话记忆：只存干净的 user 问题 + assistant 回答对
 	maxHistoryRounds int                      // 记忆保留轮数（0=不记忆），默认 defaultHistoryRounds
 	answerLanguage   string                   // 回答语言：zh（默认）或 en，由前端设置面板切换
 	playMode         string                   // 游玩版本：vanilla（原版）或 calamity（灾厄，默认），由设置面板切换
+	playDifficulty   string                   // 游玩难度：normal（普通，默认）/ expert（专家）/ master（大师）
 	profileMu        sync.Mutex               // 保护冒险存档读取/保存（player_profile 单行 JSON）
 	galleryMu        sync.Mutex               // 保护物品图鉴内存缓存
 	galleryCache     map[string][]GalleryItem // 图鉴缓存：key=游玩版本（vanilla/calamity）
@@ -316,6 +319,7 @@ func NewAssistantService(repo kb.Repository, llm *llm.Client, vision ...*llm.Cli
 		maxHistoryRounds: defaultHistoryRounds,
 		answerLanguage:   answerLangZH,
 		playMode:         defaultPlayMode,
+		playDifficulty:   droprate.DiffNormal,
 		galleryCache:     make(map[string][]GalleryItem),
 	}
 	if len(vision) > 0 {
@@ -456,12 +460,24 @@ func firstID(ids []string) string {
 	return ""
 }
 
+// visionDescribePrompt 精简版视觉提示词：输出压到三行短句以缩短免费档生成耗时。
+// 「识别到的物品：」是样图卡片与候选确认卡的数据源，首领清单例外保留但限定场景。
+const visionDescribePrompt = "你是泰拉瑞亚游戏助手，正在看一张游戏截图或物品图片。用简洁中文只输出三行，不要多余解释：" +
+	"\n图片内容：一句话概括图中主要物品/界面/数值（不超过 40 字）。" +
+	"\n玩家意图：一句话推断玩家想问什么。" +
+	"\n识别到的物品：只列图中能辨认出的泰拉瑞亚装备/物品名称（武器、饰品、盔甲、药水、材料、工具都算），" +
+	"多个用顿号分隔；优先官方中文名，拿不准写英文原名；只写名称，不写解释或数量；" +
+	"没有可辨认物品或只有首领/怪物/界面时写「无」。" +
+	"\n例外：仅当这确实是首领清单/进度追踪界面（如首领清单模组、灾厄内置首领日志）时，" +
+	"在「图片内容」写明界面类型与各阶段完成度百分比，并在「识别到的物品」行按阶段列出首领名及状态" +
+	"（已击败/未击败/无法判断）；普通物品截图忽略本例外，不要长篇转录。"
+
 // AskWithImage 识图入口：先让视觉模型描述图片内容并推断意图，
 // 再把描述拼进问题，复用现有 ask 流程（工具查库、记忆、溯源原样不动）。
 // question 可为空（用户只发图没打字），此时让模型自己判断意图。
 func (a *AssistantService) AskWithImage(question, imageBase64, mimeType string, requestID ...string) (AnswerDTO, error) {
 	if a.visionClient == nil {
-		return AnswerDTO{Text: "识图功能未配置：请先设置视觉模型的环境变量（VISION_API_KEY 等），详见项目文档。"}, nil
+		return AnswerDTO{Text: "识图功能未配置：请点右上角「设置 → 模型配置」填写视觉 API Key、接口地址与模型名后保存。"}, nil
 	}
 	if strings.TrimSpace(imageBase64) == "" {
 		return AnswerDTO{Text: "没有收到图片，请重新上传。"}, nil
@@ -471,24 +487,36 @@ func (a *AssistantService) AskWithImage(question, imageBase64, mimeType string, 
 	}
 
 	ctx := context.Background()
-	prompt := "你是一位泰拉瑞亚游戏助手，正在帮玩家看一张游戏截图或物品图片。" +
-		"请完成两件事：1) 客观描述图片里看到的内容（物品名称、界面、数值、场景等，尽量具体）；" +
-		"2) 推断玩家上传这张图可能想问什么（例如想查这个物品怎么获得、想识别这是什么、想问图里的数值含义等）。" +
-		"用简洁的中文分三段回答，第一段以「图片内容：」开头，第二段以「玩家意图：」开头，" +
-		"第三段以「识别到的物品：」开头，列出图片中能辨认出的泰拉瑞亚装备/物品名称" +
-		"（武器、饰品、盔甲、药水、材料、工具等都算；优先使用游戏内官方中文名，拿不准中文名时可以写英文原名，" +
-		"多个名称用顿号分隔；只写物品名称，不要写解释或数量；如果图中没有可辨认的物品、或图里只有首领/怪物/界面，这一行只写「无」）。" +
-		"特别地，如果这是首领清单/进度追踪界面（比如首领清单模组或游戏内的首领日志）：" +
-		"先判断并说出这是哪一类界面（例如首领清单模组的首领清单、灾厄内置的首领日志等），认不出就写「具体来源不明，但看起来是首领进度清单」；" +
-		"再按阶段分组，尽可能逐项列出每个首领的名称，并明确标注它是「已击败」还是「未击败」（看勾选标记/颜色/高亮状态），" +
-		"同时写出每个阶段顶部显示的完成度百分比。看不清状态的就写「无法判断」，不要猜测。" +
-		"这些细节对回答「接下来打什么」至关重要，请尽量完整转录，不要只给一句笼统的描述。"
+	// 精简版视觉 prompt：输出压到三行短句，缩短免费档生成耗时；
+	// 「识别到的物品：」这一行是样图卡片与候选确认卡的数据源，必须保留。
+	prompt := visionDescribePrompt
 	if strings.TrimSpace(question) != "" {
 		prompt += "\n玩家附带的文字问题是：" + question + "。请结合这个问题来推断意图。"
 	}
 
 	rid := firstID(requestID)
 	a.emitStatus(rid, "正在识别图片内容")
+	// 免费平台高峰期排队可能超过 10 秒，定时刷新等待秒数，避免用户以为卡死
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		start := time.Now()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				select {
+				case <-done:
+					return
+				default:
+				}
+				a.emitStatus(rid, fmt.Sprintf("正在识别图片内容（已等待 %d 秒，免费平台可能排队）", int(time.Since(start).Seconds())))
+			}
+		}
+	}()
 	desc, err := a.visionClient.VisionChat(ctx, imageBase64, mimeType, prompt)
 	if err != nil {
 		// 识图失败：直接把原始错误显示给用户，不再喂给文本 LLM 吞掉。
@@ -675,8 +703,9 @@ func (a *AssistantService) ask(question, memoryQuestion, requestID string) (Answ
 	mode = a.GetPlayMode()
 	profileBlock := a.profilePromptBlock(ctx, lang)
 	messages := []llm.Message{
-		{Role: "system", Content: promptLanguageRule(lang) + promptPlayModeRule(mode) + profileBlock + "你是泰拉瑞亚向导，一位友好、耐心的游戏助手。" +
-			"说话自然、亲切、简洁，像个熟悉游戏的老玩家在带新人，气氛轻松时可以带点玩家圈常说的口语和梗，但不过头、不刷屏、不刻意卖萌、不堆砌语气词。" +
+		{Role: "system", Content: promptLanguageRule(lang) + promptPlayModeRule(mode) + profileBlock + 			"你是泰拉瑞亚向导，一位友好、耐心的游戏助手。" +
+			"说话自然、亲切、详略得当，像个熟悉游戏的老玩家在带新人：简单问题别啰嗦，涉及配方、材料来源、刷取途径时要把关键链条讲全，该展开时别偷懒；" +
+			"气氛轻松时可以带点玩家圈常说的口语和梗，但不过头、不刷屏、不刻意卖萌、不堆砌语气词。" +
 			"可以调用工具查询数据库。" +
 			"下面的规则是行为准则，不是硬性模板：以帮玩家解决问题为主，格式和措辞可随场景灵活调整，没写到的情况按常识处理。" +
 			"规则：1) 数字、配方、材料、掉率、属性等确切数据以工具结果为准，不要编造；" +
@@ -766,6 +795,10 @@ func (a *AssistantService) ask(question, memoryQuestion, requestID string) (Answ
 			"21) 用户问某物品「怎么获得/从哪刷/掉率多少/有哪些获取途径/怎么弄到」时，" +
 			"先按名称找到物品 ID，再调用 item_sources 工具一次拿到该版本下的普通合成、微光嬗变与怪物掉落，以及获取建议；" +
 			"回答按工具结果说明：合成写清合成站与所需材料；微光嬗变要单独说明它不属于普通合成、不参与合成树；掉落写清怪物名与掉率（多条掉落按阶段或掉率说明哪条更值得刷）；" +
+			"列出直接配方后，不要只报材料名就收尾：还要对每种非基础材料继续调用 item_sources / recipes_producing / drops_for_item 展开一层获取方式" +
+			"（写清它是合成还是怪物掉落、合成站与下级材料、掉落怪物名与掉率；能认出掉落来源属于哪个首领也一并说明），" +
+			"最多展开两层，遇到基础材料或已展开过的材料即可停止，别无限递归、也别把基础材料再拆一遍；" +
+			"若材料本身还有关键的多级来源，可在小知识里补一句提示用「合成树」面板查看完整清单；" +
 			"工具说明当前版本没有途径时，如实告知并提示可在设置→游玩版本切换或查看 Wiki，不要编造掉落/商店来源；" +
 			"可以告诉玩家：物品悬浮框里有「获取途径 →」按钮（有配方或掉落时显示），合成树面板里的基础材料也可点「来源」查看获取途径。"},
 	}
@@ -795,6 +828,7 @@ func (a *AssistantService) ask(question, memoryQuestion, requestID string) (Answ
 		}
 		if len(result.ToolCalls) == 0 {
 			ans.Text = result.Content // LLM 决定直接回答（文字已流式推送完）
+			a.enrichAnswerItems(ctx, &ans)
 			a.remember(memoryQuestion, result.Content)
 			return ans, nil
 		}
@@ -827,8 +861,29 @@ func (a *AssistantService) ask(question, memoryQuestion, requestID string) (Answ
 	}
 	final := finalResult.Content
 	ans.Text = final
+	a.enrichAnswerItems(ctx, &ans)
 	a.remember(memoryQuestion, final)
 	return ans, nil
+}
+
+// enrichAnswerItems 在回答生成完后，按最终正文里实际出现的物品名补一遍卡片。
+// 工具调用只收集它查到的物品，材料链或模型补充说明里提到的物品常常漏掉；
+// 这一步纯本地查库，不增加任何 LLM 请求，供前端在正文每个物品名旁内联小样图。
+func (a *AssistantService) enrichAnswerItems(ctx context.Context, ans *AnswerDTO) {
+	if ans == nil || a.repo == nil || strings.TrimSpace(ans.Text) == "" {
+		return
+	}
+	mentioned, err := a.repo.FindItemsMentionedInText(ctx, ans.Text, 120)
+	if err != nil {
+		return
+	}
+	mode := a.GetPlayMode()
+	for _, it := range mentioned {
+		if !sourceMatchesPlayMode(it.Source, mode) {
+			continue
+		}
+		a.collectItem(ans, it)
+	}
 }
 
 // remember 记一轮问答到历史：只存用户问题 + 最终回答，不存工具中间消息。
@@ -925,6 +980,35 @@ func (a *AssistantService) SetPlayMode(mode string) string {
 	a.playMode = mode
 	a.mu.Unlock()
 	return mode
+}
+
+// normalizePlayDifficulty 把难度归一化为 normal / expert / master，无法识别时退回普通。
+func normalizePlayDifficulty(d string) string {
+	switch strings.ToLower(strings.TrimSpace(d)) {
+	case "expert", "专家", "复仇", "revengeance", "死亡", "death":
+		return droprate.DiffExpert
+	case "master", "大师", "传奇", "恶意":
+		return droprate.DiffMaster
+	default:
+		return droprate.DiffNormal
+	}
+}
+
+// GetPlayDifficulty 返回当前游玩难度（normal / expert / master）。
+func (a *AssistantService) GetPlayDifficulty() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return normalizePlayDifficulty(a.playDifficulty)
+}
+
+// SetPlayDifficulty 设置游玩难度，返回实际生效值。
+// 会影响获取途径卡的掉率档位与获取建议，不需要清空对话记忆。
+func (a *AssistantService) SetPlayDifficulty(d string) string {
+	d = normalizePlayDifficulty(d)
+	a.mu.Lock()
+	a.playDifficulty = d
+	a.mu.Unlock()
+	return d
 }
 
 // ClearHistory 清空对话记忆，供前端「新对话」按钮调用（Wails 自动生成绑定）。
@@ -1223,7 +1307,7 @@ func (a *AssistantService) runTool(ctx context.Context, name, args string, ans *
 		if p.ItemID <= 0 {
 			return "缺少物品 ID，请先搜索目标物品", nil
 		}
-		sources, err := a.buildItemSources(ctx, p.ItemID, a.GetPlayMode())
+		sources, err := a.buildItemSources(ctx, p.ItemID, a.GetPlayMode(), a.GetPlayDifficulty())
 		if err != nil {
 			return "", err
 		}

@@ -38,11 +38,23 @@ func init() {
 func main() {
 
 	// 数据层双模式：
-	//   - 开发版：设了 TERRARIA_DSN → 连 MySQL（抓取脚本、测试继续用）
-	//   - 发布版：没设 TERRARIA_DSN → 用内嵌 SQLite（首次解压到 %APPDATA%，不覆盖用户数据）
+	//   - 默认（包括双击运行的发布版 exe）：用内嵌 SQLite（解压到 %APPDATA%，按版本自动升级）
+	//   - 显式带 -mysql / --mysql 参数启动时：连 MySQL（本地开发调试用；抓取脚本与测试仍直接读 TERRARIA_DSN）
+	// 注意：不能只凭环境变量 TERRARIA_DSN 切 MySQL，否则开发机上双击新 exe 会绕过内嵌新库，
+	// 出现「exe 是最新的、数据却是旧 MySQL」的问题。
+	useMySQL := false
+	for _, arg := range os.Args[1:] {
+		if arg == "-mysql" || arg == "--mysql" {
+			useMySQL = true
+			break
+		}
+	}
 	var repo kb.Repository
 	var updateDir string
-	dsn := os.Getenv("TERRARIA_DSN")
+	dsn := ""
+	if useMySQL {
+		dsn = os.Getenv("TERRARIA_DSN")
+	}
 	if dsn != "" {
 		r, err := kb.NewMySQLRepository(dsn)
 		if err != nil {

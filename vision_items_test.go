@@ -3,10 +3,20 @@ package main
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"Terraria_helper/internal/kb"
 )
+
+// 视觉 prompt 瘦身不能丢掉样图数据源与首领清单能力
+func TestVisionPromptKeepsRecognizedLine(t *testing.T) {
+	for _, marker := range []string{"图片内容：", "玩家意图：", "识别到的物品：", "首领清单", "已击败"} {
+		if !strings.Contains(visionDescribePrompt, marker) {
+			t.Fatalf("视觉 prompt 缺少 %q", marker)
+		}
+	}
+}
 
 func TestParseRecognizedItems(t *testing.T) {
 	cases := []struct {

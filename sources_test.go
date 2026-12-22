@@ -262,3 +262,74 @@ func TestItemSourcesToolAndPrompt(t *testing.T) {
 		t.Fatalf("工具状态文案错误: %s", got)
 	}
 }
+
+func TestItemSourcesDifficultyAndPlatformFilter(t *testing.T) {
+	r := newPlayModeStubRepo()
+	r.items[30] = kb.Item{ID: 30, Source: "vanilla", Name: "Broken Hero Sword", NameZH: "断裂英雄剑"}
+	r.npcs = map[int]kb.NPC{
+		301: {ID: 301, Source: "vanilla", Name: "Mothron", NameZH: "蛾怪", Type: "enemy", Stage: "hardmode"},
+		302: {ID: 302, Source: "vanilla", Name: "Swamp Thing", NameZH: "沼泽怪", Type: "enemy", Stage: "hardmode"},
+		303: {ID: 303, Source: "vanilla", Name: "Modern Mob", NameZH: "现代怪", Type: "enemy", Stage: "pre-hardmode"},
+	}
+	r.drops = []kb.Drop{
+		{ID: 301, Source: "vanilla", NPCID: 301, ItemID: 30, RateText: "普通 25% / 专家·大师 43.75%", Normal: true, Expert: true, Master: true},
+		{ID: 302, Source: "vanilla", NPCID: 302, ItemID: 30, RateText: "0.4% (前代主机版、和3DS版)", Normal: true, Expert: true, Master: true},
+		{ID: 303, Source: "vanilla", NPCID: 303, ItemID: 30, RateText: "1% (电脑版、主机版、和移动版)0.5% (前代主机版、和3DS版)", Normal: true},
+	}
+	svc := NewAssistantService(r, nil)
+	svc.SetPlayMode("vanilla")
+
+	cases := []struct {
+		diff, wantRate, wantAdvice string
+	}{
+		{"normal", "25%", "普通难度"},
+		{"expert", "43.75%", "专家难度"},
+		{"master", "43.75%", "大师难度"},
+	}
+	for _, c := range cases {
+		view, err := svc.GetItemSourcesForDifficulty(30, c.diff)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.Difficulty != c.diff || view.DifficultyLabel == "" {
+			t.Fatalf("难度字段错误: %+v", view)
+		}
+		// 旧平台限定（沼泽怪 0.4%）必须被过滤，只剩 2 条
+		if len(view.Drops) != 2 {
+			t.Fatalf("难度 %s 掉落数错误: %+v", c.diff, view.Drops)
+		}
+		for _, d := range view.Drops {
+			if d.NPCID == 302 {
+				t.Fatalf("旧平台限定掉落不应出现: %+v", d)
+			}
+			if d.NPCID == 301 && (d.RateText != c.wantRate || d.RatePercent != 25 && c.diff == "normal" || d.RatePercent != 43.75 && c.diff != "normal") {
+				t.Fatalf("难度 %s 蛾怪掉率错误: %+v", c.diff, d)
+			}
+			if d.NPCID == 303 && d.RateNote != "旧平台 0.5%" {
+				t.Fatalf("平台差异说明缺失: %+v", d)
+			}
+		}
+		if !strings.Contains(view.Advice, c.wantAdvice) || !strings.Contains(view.Advice, c.wantRate) {
+			t.Fatalf("难度 %s 获取建议错误: %s", c.diff, view.Advice)
+		}
+		if !strings.Contains(formatItemSourcesText(view), "当前难度") {
+			t.Fatalf("工具文本缺少难度说明")
+		}
+	}
+}
+
+func TestSetPlayDifficultyNormalize(t *testing.T) {
+	svc := NewAssistantService(newSourcesStub(), nil)
+	if got := svc.GetPlayDifficulty(); got != "normal" {
+		t.Fatalf("默认难度应为 normal，实际 %q", got)
+	}
+	if got := svc.SetPlayDifficulty("复仇"); got != "expert" {
+		t.Fatalf("复仇应归一为 expert，实际 %q", got)
+	}
+	if got := svc.SetPlayDifficulty("大师"); got != "master" {
+		t.Fatalf("大师应归一为 master，实际 %q", got)
+	}
+	if got := svc.SetPlayDifficulty("未知"); got != "normal" {
+		t.Fatalf("未知难度应退回 normal，实际 %q", got)
+	}
+}

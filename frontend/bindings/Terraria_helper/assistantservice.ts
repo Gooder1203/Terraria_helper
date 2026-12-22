@@ -103,10 +103,17 @@ export function GetItemGallery(keyword: string, kind: string, stage: string, off
 }
 
 /**
- * GetItemSources 查询某物品在当前游玩版本下的获取途径（Wails 绑定，前端获取途径卡调用）。
+ * GetItemSources 查询某物品在当前游玩版本与难度下的获取途径（Wails 绑定，前端获取途径卡调用）。
  */
 export function GetItemSources(itemID: number): $CancellablePromise<$models.ItemSourcesView> {
     return $Call.ByID(1861439030, itemID);
+}
+
+/**
+ * GetItemSourcesForDifficulty 按指定难度查询获取途径，供难度切换时即时刷新。
+ */
+export function GetItemSourcesForDifficulty(itemID: number, difficulty: string): $CancellablePromise<$models.ItemSourcesView> {
+    return $Call.ByID(3464323352, itemID, difficulty);
 }
 
 /**
@@ -114,6 +121,13 @@ export function GetItemSources(itemID: number): $CancellablePromise<$models.Item
  */
 export function GetMaxHistoryRounds(): $CancellablePromise<number> {
     return $Call.ByID(3408743720);
+}
+
+/**
+ * GetPlayDifficulty 返回当前游玩难度（normal / expert / master）。
+ */
+export function GetPlayDifficulty(): $CancellablePromise<string> {
+    return $Call.ByID(2944961540);
 }
 
 /**
@@ -193,6 +207,14 @@ export function SetAnswerLanguage(lang: string): $CancellablePromise<string> {
  */
 export function SetMaxHistoryRounds(rounds: number): $CancellablePromise<number> {
     return $Call.ByID(4053440852, rounds);
+}
+
+/**
+ * SetPlayDifficulty 设置游玩难度，返回实际生效值。
+ * 会影响获取途径卡的掉率档位与获取建议，不需要清空对话记忆。
+ */
+export function SetPlayDifficulty(d: string): $CancellablePromise<string> {
+    return $Call.ByID(269351376, d);
 }
 
 /**
