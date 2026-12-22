@@ -19,9 +19,9 @@ import (
 // appVersion 应用版本号，与 build/windows/info.json 的 product_version 保持一致。
 const appVersion = "0.2.0"
 
-// 内置更新清单地址：发布前改成你自己的静态托管 URL（GitHub Raw / Gitee / 对象存储等）。
+// 内置更新清单地址：Gitee 公开仓库 raw 直链（国内访问稳定，无需登录）。
 // 留空时不会主动联网；用户可在设置面板填更新源，开发期也可用 TERRARIA_UPDATE_URL 覆盖。
-const defaultUpdateManifestURL = ""
+const defaultUpdateManifestURL = "https://gitee.com/gooder1203/terraria-helper-update/raw/master/update.json"
 
 const (
 	maxUpdateDBBytes    = 200 << 20     // 单次下载数据库上限 200MB
